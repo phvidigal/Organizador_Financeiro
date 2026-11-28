@@ -139,9 +139,11 @@ Quem alcança a API lê e altera o extrato inteiro. Enquanto não houver
 autenticação, quatro regras mantêm esse "quem" restrito ao titular, na própria
 máquina — e quebrar qualquer uma delas abre o extrato sem erro nenhum:
 
-- **Porta só em `127.0.0.1`** (`docker-compose.yml`). Sem o prefixo, o Docker
-  publica em todas as interfaces e o Wi-Fi inteiro entra — no Postgres, como
-  superusuário.
+- **Porta só em `127.0.0.1`, e o banco sem porta nenhuma** (`docker-compose.yml`).
+  Sem o prefixo, o Docker publica em todas as interfaces e o Wi-Fi inteiro entra.
+  O Postgres não é publicado: tudo o alcança por `db:5432`, na rede do compose.
+  Publicá-lo abriria o superusuário — e no Windows ainda esbarra nas faixas de
+  porta que o Hyper-V reserva.
 - **`Host` local** (`TrustedHostMiddleware` no backend com `Settings.allowed_hosts`;
   `frontend/src/middleware.ts` no Next). É o que barra DNS rebinding.
   `Settings._hosts_are_local` **recusa subir** com host de fora da máquina: abrir
@@ -203,8 +205,9 @@ docker compose exec frontend npm run typecheck
   conferência com dado real) entra em
   [`docs/pendencias-no-host.md`](docs/pendencias-no-host.md) no mesmo commit —
   é a única lista que o titular consulta antes de subir o app.
-- **Na máquina de desenvolvimento a porta 5432 é de outro projeto.** O `.env` de
-  lá usa `POSTGRES_PORT=5433`, com senhas descartáveis e sem credencial da Pluggy.
+- **O `.env` da máquina de desenvolvimento** tem senhas descartáveis e nenhuma
+  credencial da Pluggy. O banco não publica porta, então a 5432 de outro projeto
+  não atrapalha.
 - **`.gitattributes` força LF.** Sem ele, um clone no Windows com
   `core.autocrlf=true` quebra o script de init do Postgres (`/bin/bash^M`).
   Script que reescreve arquivo do repo no Windows deve gravar com `newline="\n"`.

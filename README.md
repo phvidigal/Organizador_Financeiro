@@ -50,10 +50,6 @@ docker compose exec backend alembic upgrade head
   categoria; <http://localhost:3000/diagnostico> é o diagnóstico das três conexões
 - API: <http://localhost:8000/docs>
 
-> Numa máquina em que a porta 5432 já é de outro Postgres, use `POSTGRES_PORT`
-> no `.env` (por exemplo `5433`): ela só muda a porta publicada no host; dentro da
-> rede do compose o banco continua em `db:5432`.
-
 Testes:
 
 ```bash
@@ -92,9 +88,9 @@ não sobe custa dez minutos, isolamento desligado em silêncio pode levar meses
 para ser notado.
 
 **Só local, porque não há login.** Sem autenticação, quem alcança a API lê o
-extrato inteiro. As portas escutam só em `127.0.0.1`; o backend e o Next recusam
-`Host` que não seja a própria máquina, o que barra DNS rebinding; escrita vinda de
-outra origem é recusada, o que barra CSRF. E o backend se recusa a subir se
+extrato inteiro. As portas escutam só em `127.0.0.1`, e o banco nem é publicado
+no host; o backend e o Next recusam `Host` que não seja a própria máquina, o que
+barra DNS rebinding; escrita vinda de outra origem é recusada, o que barra CSRF. E o backend se recusa a subir se
 alguém configurar um host de rede — abrir o app para o celular passa,
 obrigatoriamente, por implementar login antes.
 
