@@ -519,3 +519,46 @@ def test_pattern_too_short_is_refused() -> None:
 )
 def test_suggested_pattern_keeps_what_repeats(description: str, expected: str | None) -> None:
     assert suggest_pattern(description) == expected
+
+
+# ---------------------------------------------------------------------------
+# Calibração
+# ---------------------------------------------------------------------------
+
+
+def test_calibration_buckets_split_at_the_threshold():
+    from app.services.categorization.calibration import calibrate
+    from app.services.categorization.decide import LOW_CONFIDENCE
+
+    result = calibrate(
+        [
+            (Decimal("0.150"), False),
+            (Decimal("0.450"), True),
+            (Decimal("0.650"), False),
+            # Exatamente no limiar: não vai para a revisão, então é da faixa de cima.
+            (LOW_CONFIDENCE, True),
+            (Decimal("0.950"), True),
+            (Decimal("0.950"), False),
+            (Decimal("1.000"), True),
+            (None, False),
+        ]
+    )
+
+    assert result.threshold == LOW_CONFIDENCE
+    assert (result.reviews, result.confirmed) == (8, 4)
+    faixas = [(b.lower, b.upper, b.reviews, b.confirmed) for b in result.buckets]
+    assert faixas == [
+        (Decimal("0.00"), Decimal("0.50"), 2, 1),
+        (Decimal("0.50"), LOW_CONFIDENCE, 1, 0),
+        (LOW_CONFIDENCE, Decimal("0.90"), 1, 1),
+        (Decimal("0.90"), Decimal("1.00"), 3, 2),
+    ]
+    assert (result.without_confidence.reviews, result.without_confidence.confirmed) == (1, 0)
+
+
+def test_calibration_without_answers_is_all_zero():
+    from app.services.categorization.calibration import calibrate
+
+    result = calibrate([])
+    assert result.reviews == 0
+    assert all(b.reviews == 0 for b in result.buckets)

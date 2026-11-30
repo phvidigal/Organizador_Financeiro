@@ -2,9 +2,10 @@
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class CategorizationOutcomeRead(BaseModel):
@@ -48,3 +49,27 @@ class CategorizationStatusRead(BaseModel):
 class CategorizationResetRead(BaseModel):
     source: str
     transactions_reset: int
+
+
+class CalibrationBucketRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    # `[lower, upper)`; a última faixa inclui o 1.
+    lower: Decimal
+    upper: Decimal
+    reviews: int
+    # Respostas que mantiveram a categoria do LLM.
+    confirmed: int
+
+
+class CalibrationRead(BaseModel):
+    """O acerto do LLM por faixa de confiança, medido pelas respostas do titular."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    # O `LOW_CONFIDENCE` em vigor: abaixo dele, a linha vai para a revisão.
+    threshold: Decimal
+    reviews: int
+    confirmed: int
+    buckets: list[CalibrationBucketRead]
+    without_confidence: CalibrationBucketRead

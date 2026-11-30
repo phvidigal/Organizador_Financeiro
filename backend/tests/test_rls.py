@@ -61,6 +61,27 @@ async def test_every_tenant_table_has_rls_enabled(admin_session) -> None:
         assert policies >= 1, f"{table} sem policy"
 
 
+async def test_every_table_with_tenant_id_is_declared_tenant_scoped(admin_session) -> None:
+    """O teste acima só olha `TENANT_SCOPED_TABLES`. Uma tabela nova com `tenant_id`
+    que ficasse fora da lista escaparia dele — e do `rls_guard` do boot — sem erro
+    nenhum. Esta lê o catálogo do banco, não a lista."""
+    with_tenant = set(
+        (
+            await admin_session.execute(
+                text(
+                    "SELECT table_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND column_name = 'tenant_id'"
+                )
+            )
+        ).scalars()
+    )
+
+    assert with_tenant, "nenhuma tabela com tenant_id — o banco de teste não migrou?"
+    assert with_tenant - set(TENANT_SCOPED_TABLES) == set(), (
+        "tabela com tenant_id fora de TENANT_SCOPED_TABLES (app/models/__init__.py)"
+    )
+
+
 async def test_tenant_cannot_read_another_tenants_rows(
     app_engine, admin_session, tenants, account_a
 ) -> None:

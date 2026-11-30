@@ -12,6 +12,7 @@ Mesmo desenho de `test_api_review.py`: `httpx.ASGITransport`, sessão por
 `dependency_overrides`, conexão `app_user` com RLS.
 """
 
+import csv
 import uuid
 from datetime import date
 from decimal import Decimal
@@ -88,14 +89,16 @@ async def seed(app_tenant_session, tenant, account, specs) -> dict[str, uuid.UUI
         return dict(rows.all())
 
 
-async def decide_as(admin_session, external_id, category_id, source, status="CATEGORIZED"):
+async def decide_as(
+    admin_session, external_id, category_id, source, status="CATEGORIZED", kind="EXPENSE"
+):
     """Simula uma decisão anterior, de quem quer que seja."""
     await admin_session.execute(
         text(
             "UPDATE transactions SET category_id = :c, category_source = :s, "
-            "categorization_status = :st, kind = 'EXPENSE' WHERE external_id = :e"
+            "categorization_status = :st, kind = :k WHERE external_id = :e"
         ),
-        {"c": str(category_id), "s": source, "st": status, "e": external_id},
+        {"c": str(category_id), "s": source, "st": status, "k": kind, "e": external_id},
     )
     await admin_session.commit()
 
@@ -285,17 +288,24 @@ async def test_hiding_own_transfers_keeps_uncategorized_rows(
         app_tenant_session,
         tenant_a,
         account_a,
-        [("propria", "PIX", Decimal("-100.00")), ("sem", "PIX", Decimal("-1.00"))],
+        [
+            ("propria", "PIX", Decimal("-100.00")),
+            ("sem", "PIX", Decimal("-1.00")),
+            ("sugestao", "PIX", Decimal("-2.00")),
+        ],
     )
-    await decide_as(admin_session, "propria", taxonomy["propria"], "RULE")
+    await decide_as(admin_session, "propria", taxonomy["propria"], "RULE", kind="TRANSFER")
+    # O LLM sugeriu conta própria sem evidência: é pergunta, com o `kind` do sinal, e
+    # o painel continua a somá-la como despesa — então o extrato também a mostra.
+    await decide_as(admin_session, "sugestao", taxonomy["propria"], "LLM", "NEEDS_REVIEW")
 
     async with api() as client:
         hidden = (await client.get("/transactions", params={"hide_own_transfers": "true"})).json()
         shown = (await client.get("/transactions")).json()
 
-    assert [t["external_id"] for t in hidden["items"]] == ["sem"]
-    assert hidden["total"] == 1
-    assert shown["total"] == 2
+    assert sorted(t["external_id"] for t in hidden["items"]) == ["sem", "sugestao"]
+    assert hidden["total"] == 2
+    assert shown["total"] == 3
 
 
 async def test_listing_carries_the_question_and_the_suggested_pattern(
@@ -315,3 +325,63 @@ async def test_listing_carries_the_question_and_the_suggested_pattern(
 
     assert item["review_question"] == "Com o que foi gasto este Pix?"
     assert item["suggested_rule_pattern"] == "FULANO DE TAL"
+
+
+# ---------------------------------------------------------------------------
+# GET /transactions/export.csv
+# ---------------------------------------------------------------------------
+
+
+async def test_export_is_a_brazilian_spreadsheet_with_the_same_filters(
+    api, tenants, account_a, taxonomy, admin_session, app_tenant_session
+) -> None:
+    tenant_a, _ = tenants
+    await seed(
+        app_tenant_session,
+        tenant_a,
+        account_a,
+        [
+            ("ifood", "IFOOD *RESTAURANTE", Decimal("-1234.50")),
+            ("formula", "=HYPERLINK(\"http://x\")", Decimal("-1.00")),
+            ("propria", "PIX ENVIADO EU MESMO", Decimal("-100.00")),
+        ],
+    )
+    await decide_as(admin_session, "ifood", taxonomy["alim"], "LLM")
+    await decide_as(admin_session, "propria", taxonomy["propria"], "RULE", kind="TRANSFER")
+
+    async with api() as client:
+        response = await client.get(
+            "/transactions/export.csv", params={"hide_own_transfers": "true"}
+        )
+        only_search = await client.get("/transactions/export.csv", params={"q": "ifood"})
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "attachment" in response.headers["content-disposition"]
+    raw = response.content.decode("utf-8")
+    # BOM, para o Excel reconhecer o UTF-8.
+    assert raw.startswith("\ufeff")
+    lines = raw.removeprefix("\ufeff").splitlines()
+    assert lines[0] == (
+        "data;descrição;conta;categoria;natureza;valor;moeda;situação;decidida por"
+    )
+    rows = {row[1]: row for row in csv.reader(lines[1:], delimiter=";")}
+    # O mesmo recorte da tela: a conta própria ficou de fora.
+    assert len(rows) == 2
+    assert not any("EU MESMO" in description for description in rows)
+    # Vírgula decimal, categoria qualificada, quem decidiu.
+    assert rows["IFOOD *RESTAURANTE"] == [
+        "05/08/2026",
+        "IFOOD *RESTAURANTE",
+        "Conta Corrente",
+        "Alimentação",
+        "despesa",
+        "-1234,50",
+        "BRL",
+        "decidida",
+        "LLM",
+    ]
+    # Texto que começa como fórmula sai neutralizado.
+    assert "'=HYPERLINK(\"http://x\")" in rows
+
+    assert len(only_search.content.decode("utf-8").splitlines()) == 2

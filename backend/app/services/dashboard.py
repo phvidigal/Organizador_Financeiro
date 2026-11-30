@@ -30,10 +30,10 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date as date_type
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import Date, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.account import Account
@@ -349,6 +349,123 @@ async def load_summary(
         balance_updated_at=balance_updated_at,
         own_transfer_category_id=catalog.own_transfer.id if catalog.own_transfer else None,
     )
+
+
+@dataclass
+class MonthTotals:
+    """Um mês da série do painel.
+
+    Sai de `summarize`, mês a mês, e não de uma soma própria: um segundo caminho que
+    somasse dinheiro divergiria do primeiro na primeira regra nova (a conta própria,
+    por exemplo), e o gráfico deixaria de fechar com o card do mesmo mês.
+    """
+
+    month: date_type
+    income: Decimal = ZERO
+    expense: Decimal = ZERO
+    net: Decimal = ZERO
+    # Linhas de receita e despesa ainda sem decisão — estão dentro dos totais.
+    undecided_count: int = 0
+
+
+def month_starts(date_from: date_type, date_to: date_type) -> list[date_type]:
+    """O primeiro dia de cada mês tocado pelo intervalo, em ordem."""
+    months: list[date_type] = []
+    current = date_from.replace(day=1)
+    while current <= date_to:
+        months.append(current)
+        # Dia 28 + 4 sempre cai no mês seguinte, qualquer que seja o mês.
+        current = (current.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return months
+
+
+def summarize_by_month(
+    rows: Iterable[tuple[date_type, AggregateRow]],
+    catalog: CategoryCatalog,
+    months: list[date_type],
+) -> list[MonthTotals]:
+    """A série, com zero nos meses sem lançamento. Pura.
+
+    O mês vazio entra de propósito: um gráfico que pulasse o mês sem dado colaria
+    julho em setembro, e a barra que falta é justamente a informação.
+    """
+    grouped: dict[date_type, list[AggregateRow]] = {month: [] for month in months}
+    for month, row in rows:
+        grouped.setdefault(month, []).append(row)
+
+    series: list[MonthTotals] = []
+    for month in sorted(grouped):
+        totals = summarize(grouped[month], catalog)
+        series.append(
+            MonthTotals(
+                month=month,
+                income=totals.income.total,
+                expense=totals.expense.total,
+                net=totals.net,
+                undecided_count=totals.income.undecided_count + totals.expense.undecided_count,
+            )
+        )
+    return series
+
+
+async def load_monthly(
+    session: AsyncSession,
+    *,
+    date_from: date_type,
+    date_to: date_type,
+    account_id: uuid.UUID | None = None,
+) -> list[MonthTotals]:
+    """Receita, despesa e resultado de cada mês do intervalo. O escopo vem do RLS.
+
+    Mesma consulta de `load_summary`, com o mês na chave do `GROUP BY`. Um mês
+    cortado pelo intervalo soma só a parte de dentro.
+    """
+    month = cast(func.date_trunc("month", Transaction.date), Date).label("month")
+    filters = [
+        Transaction.deleted_at.is_(None),
+        Transaction.date >= date_from,
+        Transaction.date <= date_to,
+    ]
+    if account_id is not None:
+        filters.append(Transaction.account_id == account_id)
+
+    result = await session.execute(
+        select(
+            month,
+            Transaction.currency_code,
+            Transaction.kind,
+            Transaction.category_id,
+            Transaction.categorization_status,
+            func.coalesce(func.sum(Transaction.amount).filter(Transaction.amount > 0), ZERO),
+            func.coalesce(func.sum(Transaction.amount).filter(Transaction.amount < 0), ZERO),
+            func.count(),
+        )
+        .where(*filters)
+        .group_by(
+            month,
+            Transaction.currency_code,
+            Transaction.kind,
+            Transaction.category_id,
+            Transaction.categorization_status,
+        )
+    )
+    rows = [
+        (
+            month_start,
+            AggregateRow(
+                currency_code=currency,
+                kind=kind,
+                category_id=category_id,
+                categorization_status=status,
+                inflow=inflow,
+                outflow=outflow,
+                count=count,
+            ),
+        )
+        for month_start, currency, kind, category_id, status, inflow, outflow, count in result
+    ]
+    catalog = await load_catalog(session)
+    return summarize_by_month(rows, catalog, month_starts(date_from, date_to))
 
 
 async def _current_balance(

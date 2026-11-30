@@ -1,13 +1,17 @@
 """Listagem de transações e a correção manual de categoria."""
 
+import csv
+import io
 import uuid
+from dataclasses import dataclass
 from datetime import date as date_type
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.tenancy import get_tenant_session
+from app.models.account import Account
 from app.models.categorization_review import CategorizationReview
 from app.models.category_rule import CategoryRule
 from app.models.enums import CategorizationStatus, CategorySource, MatchType, TransactionKind
@@ -53,8 +57,22 @@ def to_read(transaction: Transaction, catalog: CategoryCatalog) -> TransactionRe
     return read
 
 
-@router.get("", response_model=Page[TransactionRead])
-async def list_transactions(
+@dataclass(frozen=True)
+class TransactionFilters:
+    """O recorte do extrato. O mesmo para a página e para a exportação."""
+
+    account_id: uuid.UUID | None
+    category_id: uuid.UUID | None
+    date_from: date_type | None
+    date_to: date_type | None
+    kind: TransactionKind | None
+    categorization_status: CategorizationStatus | None
+    category_source: CategorySource | None
+    q: str | None
+    hide_own_transfers: bool
+
+
+def transaction_filters(
     account_id: uuid.UUID | None = Query(None),
     category_id: uuid.UUID | None = Query(None),
     date_from: date_type | None = Query(None),
@@ -76,6 +94,70 @@ async def list_transactions(
     hide_own_transfers: bool = Query(
         False, description="omite 'Transferências > Transferência entre contas próprias'"
     ),
+) -> TransactionFilters:
+    return TransactionFilters(
+        account_id=account_id,
+        category_id=category_id,
+        date_from=date_from,
+        date_to=date_to,
+        kind=kind,
+        categorization_status=categorization_status,
+        category_source=category_source,
+        q=q,
+        hide_own_transfers=hide_own_transfers,
+    )
+
+
+def _where(f: TransactionFilters, catalog: CategoryCatalog) -> list:
+    """Os filtros vão todos para o SQL, e não para depois da página: senão o total
+    e a paginação passariam a mentir."""
+    filters = [Transaction.deleted_at.is_(None)]
+    if f.account_id is not None:
+        filters.append(Transaction.account_id == f.account_id)
+    if f.category_id is not None:
+        filters.append(Transaction.category_id == f.category_id)
+    if f.date_from is not None:
+        filters.append(Transaction.date >= f.date_from)
+    if f.date_to is not None:
+        filters.append(Transaction.date <= f.date_to)
+    if f.kind is not None:
+        filters.append(Transaction.kind == f.kind.value)
+    if f.categorization_status is not None:
+        filters.append(Transaction.categorization_status == f.categorization_status.value)
+    if f.category_source is not None:
+        filters.append(Transaction.category_source == f.category_source.value)
+    if f.q is not None and f.q.strip():
+        filters.append(
+            Transaction.description_raw.ilike(f"%{_escape_like(f.q.strip())}%", escape="\\")
+        )
+    own = catalog.own_transfer
+    if f.hide_own_transfers and own is not None:
+        # Some só o que o painel tira dos totais (regra 4 de `dashboard.summarize`):
+        # a categoria de conta própria **com** `kind = TRANSFER`. A sugestão do LLM
+        # sem evidência fica com o `kind` do sinal, continua somando no painel — e
+        # por isso continua visível aqui.
+        #
+        # `IS DISTINCT FROM` e não `!=`: com `!=`, toda linha de `category_id` NULL
+        # sairia junto (`NULL != x` é NULL, não verdadeiro) — e o que sumiria seria
+        # justamente o que ainda não foi categorizado. `kind` é NOT NULL.
+        filters.append(
+            or_(
+                Transaction.category_id.is_distinct_from(own.id),
+                Transaction.kind != TransactionKind.TRANSFER.value,
+            )
+        )
+    return filters
+
+
+# A ordem do extrato. `created_at` desempata: várias transações no mesmo dia sem
+# critério secundário sairiam em ordem indefinida, e a paginação repetiria ou
+# pularia linhas entre uma página e outra.
+_NEWEST_FIRST = (Transaction.date.desc(), Transaction.created_at.desc())
+
+
+@router.get("", response_model=Page[TransactionRead])
+async def list_transactions(
+    f: TransactionFilters = Depends(transaction_filters),
     limit: int = Query(50, ge=1, le=MAX_LIMIT),
     offset: int = Query(0, ge=0),
     session: AsyncSession = Depends(get_tenant_session),
@@ -83,49 +165,15 @@ async def list_transactions(
     """Extrato paginado, do mais recente para o mais antigo.
 
     O `total` sai de um `count()` separado porque a interface precisa saber quando
-    parar de paginar, e a tabela é pequena o bastante para isso não pesar. Os
-    filtros vão todos para o SQL, e não para depois da página: senão o total e a
-    paginação passariam a mentir.
+    parar de paginar, e a tabela é pequena o bastante para isso não pesar.
     """
     catalog = await load_catalog(session)
-
-    filters = [Transaction.deleted_at.is_(None)]
-    if account_id is not None:
-        filters.append(Transaction.account_id == account_id)
-    if category_id is not None:
-        filters.append(Transaction.category_id == category_id)
-    if date_from is not None:
-        filters.append(Transaction.date >= date_from)
-    if date_to is not None:
-        filters.append(Transaction.date <= date_to)
-    if kind is not None:
-        filters.append(Transaction.kind == kind.value)
-    if categorization_status is not None:
-        filters.append(Transaction.categorization_status == categorization_status.value)
-    if category_source is not None:
-        filters.append(Transaction.category_source == category_source.value)
-    if q is not None and q.strip():
-        filters.append(
-            Transaction.description_raw.ilike(f"%{_escape_like(q.strip())}%", escape="\\")
-        )
-    own = catalog.own_transfer
-    if hide_own_transfers and own is not None:
-        # `IS DISTINCT FROM` e não `!=`: com `!=`, toda linha de `category_id` NULL
-        # sairia junto (`NULL != x` é NULL, não verdadeiro) — e o que sumiria seria
-        # justamente o que ainda não foi categorizado.
-        filters.append(Transaction.category_id.is_distinct_from(own.id))
+    filters = _where(f, catalog)
 
     total = await session.scalar(select(func.count()).select_from(Transaction).where(*filters)) or 0
 
     result = await session.scalars(
-        select(Transaction)
-        .where(*filters)
-        # `created_at` desempata: várias transações no mesmo dia sem critério
-        # secundário sairiam em ordem indefinida, e a paginação repetiria ou
-        # pularia linhas entre uma página e outra.
-        .order_by(Transaction.date.desc(), Transaction.created_at.desc())
-        .limit(limit)
-        .offset(offset)
+        select(Transaction).where(*filters).order_by(*_NEWEST_FIRST).limit(limit).offset(offset)
     )
 
     return Page[TransactionRead](
@@ -133,6 +181,100 @@ async def list_transactions(
         total=total,
         limit=limit,
         offset=offset,
+    )
+
+
+# --- Exportação ---------------------------------------------------------------
+
+_KIND_PT = {"INCOME": "receita", "EXPENSE": "despesa", "TRANSFER": "transferência"}
+_STATUS_PT = {
+    "PENDING": "na fila",
+    "CATEGORIZED": "decidida",
+    "NEEDS_REVIEW": "na revisão",
+    "FAILED": "falhou",
+}
+_SOURCE_PT = {
+    "MANUAL": "você",
+    "RULE": "regra",
+    "LLM": "LLM",
+    "PLUGGY": "Pluggy",
+    "EMBEDDING": "embedding",
+}
+# Planilha abre `=`, `+`, `-` e `@` no começo da célula como fórmula — e descrição de
+# banco é texto de terceiro. O apóstrofo é o escape que o Excel e o LibreOffice
+# entendem (OWASP, "CSV injection"). Só nas colunas de texto: o valor negativo é
+# número, e precisa continuar sendo.
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _text_cell(value: str | None) -> str:
+    if not value:
+        return ""
+    return "'" + value if value.startswith(_FORMULA_START) else value
+
+
+@router.get(
+    "/export.csv",
+    response_class=Response,
+    responses={200: {"content": {"text/csv": {}}}},
+)
+async def export_transactions(
+    f: TransactionFilters = Depends(transaction_filters),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> Response:
+    """O recorte do extrato em CSV — sem paginação, no formato da planilha brasileira.
+
+    É a portabilidade da LGPD (art. 18, V) e o caminho para conferir o mês numa
+    planilha. Ponto e vírgula como separador e vírgula decimal, que é o que o Excel
+    em pt-BR abre sem assistente; BOM para ele reconhecer o UTF-8 e não quebrar o
+    acento.
+    """
+    catalog = await load_catalog(session)
+    accounts = dict((await session.execute(select(Account.id, Account.name))).tuples().all())
+    result = await session.execute(
+        select(
+            Transaction.date,
+            Transaction.description_raw,
+            Transaction.account_id,
+            Transaction.category_id,
+            Transaction.kind,
+            Transaction.amount,
+            Transaction.currency_code,
+            Transaction.categorization_status,
+            Transaction.category_source,
+        )
+        .where(*_where(f, catalog))
+        .order_by(*_NEWEST_FIRST)
+    )
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n")
+    writer.writerow(
+        ["data", "descrição", "conta", "categoria", "natureza", "valor", "moeda", "situação",
+         "decidida por"]
+    )
+    for row in result:
+        entry = catalog.by_id.get(row.category_id) if row.category_id else None
+        category = entry.label if entry else ("categoria inativa" if row.category_id else "")
+        writer.writerow(
+            [
+                row.date.strftime("%d/%m/%Y"),
+                _text_cell(row.description_raw),
+                _text_cell(accounts.get(row.account_id)),
+                _text_cell(category),
+                _KIND_PT.get(row.kind, row.kind),
+                f"{row.amount:.2f}".replace(".", ","),
+                row.currency_code,
+                _STATUS_PT.get(row.categorization_status, row.categorization_status),
+                _SOURCE_PT.get(row.category_source, row.category_source or ""),
+            ]
+        )
+
+    filename = f"transacoes-{date_type.today().isoformat()}.csv"
+    return Response(
+        content=("﻿" + buffer.getvalue()).encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

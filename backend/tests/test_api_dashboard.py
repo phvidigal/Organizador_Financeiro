@@ -324,3 +324,57 @@ async def test_own_transfer_comes_apart_with_its_category(
     assert body["own_transfer_category_id"] == str(propria)
     assert body["transfer"]["count"] == 0
     assert body["expense"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Série mensal
+# ---------------------------------------------------------------------------
+
+
+async def test_monthly_series_matches_the_summary_and_fills_empty_months(api, august):
+    async with api() as client:
+        response = await client.get(
+            "/dashboard/monthly", params={"date_from": "2026-06-01", "date_to": "2026-09-30"}
+        )
+        summary = (await client.get("/dashboard/summary", params=AUGUST)).json()
+
+    assert response.status_code == 200, response.text
+    months = response.json()["months"]
+    assert [m["month"] for m in months] == ["2026-06-01", "2026-07-01", "2026-08-01", "2026-09-01"]
+
+    june, july, aug, september = months
+    assert (june["income"], june["expense"], june["net"]) == ("0.00", "0.00", "0.00")
+    assert july["expense"] == "-999.00"
+    assert july["undecided_count"] == 1
+    # A barra de agosto fecha com o card de agosto: o mesmo `summarize`.
+    assert (aug["income"], aug["expense"], aug["net"]) == (
+        summary["income"]["total"],
+        summary["expense"]["total"],
+        summary["net"],
+    )
+    assert september["expense"] == "-999.00"
+
+
+async def test_monthly_series_filters_by_account_and_refuses_bad_ranges(
+    api, august, app_tenant_session, admin_session
+):
+    card = await create_account(admin_session, TENANT_A, "Cartão")
+    await seed(app_tenant_session, TENANT_A, card, [("cartao", "-60.00", date(2026, 8, 3))])
+
+    async with api() as client:
+        only_card = (
+            await client.get(
+                "/dashboard/monthly",
+                params={**AUGUST, "account_id": str(card)},
+            )
+        ).json()
+        inverted = await client.get(
+            "/dashboard/monthly", params={"date_from": "2026-09-01", "date_to": "2026-08-01"}
+        )
+        too_long = await client.get(
+            "/dashboard/monthly", params={"date_from": "2020-01-01", "date_to": "2026-08-31"}
+        )
+
+    assert [m["expense"] for m in only_card["months"]] == ["-60.00"]
+    assert inverted.status_code == 422
+    assert too_long.status_code == 422

@@ -401,3 +401,40 @@ async def test_a_correcao_sobrevive_a_uma_re_sincronizacao(
     # `kind` anda junto: revertê-lo devolveria o valor ao total de gastos sem
     # nenhum sinal de que algo mudou.
     assert row.kind == TransactionKind.EXPENSE
+
+
+# ---------------------------------------------------------------------------
+# Calibração
+# ---------------------------------------------------------------------------
+
+
+async def test_calibration_counts_only_answers_to_the_llm(
+    api, app_tenant_session, categories, transaction_id
+) -> None:
+    """Confirmar e corrigir contam; a segunda resposta à mesma linha não — o
+    `previous_source` dela é MANUAL, e nada diz sobre o modelo."""
+    await apply_llm_decision(
+        app_tenant_session, transaction_id, categories["pix_enviado"], Decimal("0.950")
+    )
+
+    async with api() as client:
+        empty = (await client.get("/categorization/calibration")).json()
+        # Confirma a sugestão do LLM...
+        await client.patch(
+            f"/transactions/{transaction_id}",
+            json={"category_id": str(categories["pix_enviado"])},
+        )
+        # ...e muda de ideia depois.
+        await client.patch(
+            f"/transactions/{transaction_id}",
+            json={"category_id": str(categories["alimentacao"])},
+        )
+        response = await client.get("/categorization/calibration")
+
+    assert empty["reviews"] == 0
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["reviews"], body["confirmed"]) == (1, 1)
+    assert body["threshold"] == "0.70"
+    top = body["buckets"][-1]
+    assert (top["lower"], top["reviews"], top["confirmed"]) == ("0.90", 1, 1)

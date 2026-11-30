@@ -94,3 +94,24 @@ class DashboardSummaryRead(BaseModel):
     # filtro de cartão ou sem saldo reportado.
     current_balance: Money | None
     balance_updated_at: datetime | None
+
+
+class MonthTotalsRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    # Primeiro dia do mês.
+    month: date_type
+    # Com sinal, como no resumo: despesa é negativa.
+    income: Money
+    expense: Money
+    net: Money
+    undecided_count: int
+
+
+class MonthlySeriesRead(BaseModel):
+    date_from: date_type
+    date_to: date_type
+    account_id: uuid.UUID | None
+    currency_code: str
+    # Um item por mês do intervalo, inclusive os sem lançamento.
+    months: list[MonthTotalsRead]
