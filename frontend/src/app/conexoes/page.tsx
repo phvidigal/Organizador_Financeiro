@@ -4,12 +4,14 @@
 // passar por CORS. As duas partes interativas (formulário e botão) são client
 // components próprios.
 
-import Link from "next/link";
+import type { Metadata } from "next";
 
-import { Nav } from "@/components/nav";
+import { BackendDown, PageHead } from "@/components/page-head";
 import {
   type Account,
   type BankConnection,
+  CONSENT_WARNING_DAYS,
+  daysUntil,
   formatDate,
   formatMoney,
   serverFetch,
@@ -19,7 +21,7 @@ import {
 import { AdoptItemForm } from "./adopt-item-form";
 import { SyncButton } from "./sync-button";
 
-export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Conexões" };
 
 // A Pluggy reporta mais estados do que o CHECK do banco aceita; estes são os seis
 // que existem em `bank_connections.status`.
@@ -32,21 +34,26 @@ const STATUS_LABEL: Record<string, { texto: string; ok: boolean }> = {
   ERROR: { texto: "erro", ok: false },
 };
 
+function Consentimento({ expira }: { expira: string }) {
+  const dias = daysUntil(expira);
+  if (dias < 0) return <span className="status-fail">expirou em {formatDate(expira)}</span>;
+  return (
+    <>
+      {formatDate(expira)}{" "}
+      <span className={"badge" + (dias <= CONSENT_WARNING_DAYS ? " badge-strong" : "")}>
+        {dias === 0 ? "hoje" : `em ${dias} dia(s)`}
+      </span>
+    </>
+  );
+}
+
 export default async function ConexoesPage() {
   const [connections, accounts] = await Promise.all([
     serverFetch<BankConnection[]>("/connections"),
     serverFetch<Account[]>("/accounts"),
   ]);
 
-  if (!connections.ok) {
-    return (
-      <main>
-        <Nav />
-        <h1>Conexões</h1>
-        <p className="status-fail">Backend inacessível — {connections.error}</p>
-      </main>
-    );
-  }
+  if (!connections.ok) return <BackendDown title="Conexões" error={connections.error} />;
 
   const contasPorConexao = new Map<string, Account[]>();
   if (accounts.ok) {
@@ -65,47 +72,48 @@ export default async function ConexoesPage() {
     connections.data.map((c) => serverFetch<SyncStatus>(`/connections/${c.id}/sync`)),
   );
 
-  return (
-    <main>
-      <Nav />
-      <h1>Conexões</h1>
-      <p className="subtitle">
-        Contas conectadas via Open Finance. A Pluggy coleta os dados sozinha; aqui
-        você lê o que ela já coletou.
-      </p>
-
-      <div className="card">
-        <h2>Adicionar conexão</h2>
-        <AdoptItemForm />
-      </div>
-
+  const adicionar = (
+    <section className="card" aria-labelledby="adicionar">
+      <h2 id="adicionar">Adicionar conexão</h2>
+      <AdoptItemForm />
       {connections.data.length === 0 && (
-        <p className="hint">
-          Nenhuma conexão ainda. Conecte seu banco em <code>meu.pluggy.ai</code> e
-          cole o <code>itemId</code> acima.
+        <p className="muted" style={{ marginBottom: 0 }}>
+          Conecte seu banco em <code>meu.pluggy.ai</code> e cole o <code>itemId</code> acima.
         </p>
       )}
+    </section>
+  );
+
+  return (
+    <main className="narrow">
+      <PageHead
+        title="Conexões"
+        subtitle="Contas conectadas via Open Finance. A Pluggy coleta sozinha; aqui você lê o que ela já coletou."
+      />
+
+      {connections.data.length === 0 && adicionar}
 
       {connections.data.map((conexao, i) => {
-        const status = STATUS_LABEL[conexao.status] ?? {
-          texto: conexao.status,
-          ok: false,
-        };
+        const status = STATUS_LABEL[conexao.status] ?? { texto: conexao.status, ok: false };
         const sync = statuses[i];
         const contas = contasPorConexao.get(conexao.id) ?? [];
 
         return (
-          <div className="card" key={conexao.id}>
-            <h2>{conexao.connector_name ?? "Conexão"}</h2>
-
-            <p>
+          <section className="card" key={conexao.id} aria-label={conexao.connector_name ?? "Conexão"}>
+            <div className="row spread">
+              <h2 style={{ fontSize: "1.1rem", margin: 0 }}>
+                {conexao.connector_name ?? "Conexão"}
+              </h2>
               <span className={status.ok ? "status-ok" : "status-fail"}>
                 {status.texto}
+                {conexao.execution_status && (
+                  <span className="muted" style={{ fontWeight: 400 }}>
+                    {" "}
+                    · <code>{conexao.execution_status}</code>
+                  </span>
+                )}
               </span>
-              {conexao.execution_status && (
-                <> · <code>{conexao.execution_status}</code></>
-              )}
-            </p>
+            </div>
 
             <dl className="meta">
               <dt>Última leitura</dt>
@@ -114,49 +122,62 @@ export default async function ConexoesPage() {
               <dd>{formatDate(conexao.next_auto_sync_at)}</dd>
               {conexao.consent_expires_at && (
                 <>
-                  <dt>Consentimento expira</dt>
-                  <dd>{formatDate(conexao.consent_expires_at)}</dd>
+                  <dt>Consentimento</dt>
+                  <dd>
+                    <Consentimento expira={conexao.consent_expires_at} />
+                  </dd>
                 </>
               )}
             </dl>
 
             {conexao.error && (
-              <p className="status-fail">
-                {String(conexao.error.message ?? JSON.stringify(conexao.error))}
+              <p className="notice notice-warn">
+                <span className="notice-icon" aria-hidden="true">
+                  !
+                </span>
+                <span>{String(conexao.error.message ?? JSON.stringify(conexao.error))}</span>
               </p>
             )}
 
             {contas.length > 0 && (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Conta</th>
-                    <th>Tipo</th>
-                    <th className="num">Saldo</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {contas.map((conta) => (
-                    <tr key={conta.id}>
-                      <td>
-                        {conta.name}
-                        {conta.number && <> · <code>{conta.number}</code></>}
-                      </td>
-                      <td>{conta.type === "CREDIT" ? "cartão" : "conta"}</td>
-                      <td className="num">{formatMoney(conta.balance)}</td>
+              <div className="table-scroll" style={{ marginBottom: "0.75rem" }}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Conta</th>
+                      <th>Tipo</th>
+                      <th className="num">Saldo</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {contas.map((conta) => (
+                      <tr key={conta.id}>
+                        <td>
+                          {conta.name}
+                          {conta.number && (
+                            <span className="desc-sub">
+                              <code>{conta.number}</code>
+                            </span>
+                          )}
+                        </td>
+                        <td>{conta.type === "CREDIT" ? "cartão" : "conta"}</td>
+                        <td className="num">{formatMoney(conta.balance)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
 
             <SyncButton
               connectionId={conexao.id}
               initiallyRunning={sync.ok ? sync.data.running : false}
             />
-          </div>
+          </section>
         );
       })}
+
+      {connections.data.length > 0 && adicionar}
     </main>
   );
 }

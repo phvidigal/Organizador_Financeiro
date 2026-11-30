@@ -6,6 +6,7 @@ aritmética, que é onde um total errado com cara de certo nasceria.
 """
 
 import uuid
+from datetime import date
 from decimal import Decimal
 
 from app.services.categorization.catalog import CategoryRow, build_catalog
@@ -13,7 +14,9 @@ from app.services.dashboard import (
     INACTIVE_LABEL,
     UNCATEGORIZED_LABEL,
     AggregateRow,
+    month_starts,
     summarize,
+    summarize_by_month,
 )
 
 ALIMENTACAO = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -212,3 +215,100 @@ def test_empty_period():
     assert totals.net == Decimal("0")
     assert totals.expense_by_category == []
     assert totals.income.count == 0
+
+
+# --- Transferência entre contas próprias: fora de tudo -----------------------
+
+CONTA_PROPRIA = uuid.UUID("00000000-0000-0000-0000-0000000000b3")
+
+
+def catalog_with_own_transfer():
+    rows = [
+        CategoryRow(TRANSFERENCIAS, None, "Transferências", "TRANSFER"),
+        CategoryRow(PAGAMENTO_CARTAO, TRANSFERENCIAS, "Pagamento de cartão", "TRANSFER"),
+        CategoryRow(
+            CONTA_PROPRIA, TRANSFERENCIAS, "Transferência entre contas próprias", "TRANSFER"
+        ),
+        CategoryRow(RECEITAS, None, "Receitas", "INCOME"),
+    ]
+    return build_catalog(rows)
+
+
+def test_own_transfer_leaves_income_expense_and_the_transfer_block():
+    """O dinheiro não saiu de casa: nem receita, nem despesa, nem o "entrou X, saiu
+    Y" de transferências. Pagamento de fatura continua lá — esse o titular quer ver."""
+    totals = summarize(
+        [
+            row("TRANSFER", CONTA_PROPRIA, outflow="-2000.00"),
+            row("TRANSFER", CONTA_PROPRIA, inflow="300.00", status="NEEDS_REVIEW"),
+            row("TRANSFER", PAGAMENTO_CARTAO, outflow="-900.00"),
+        ],
+        catalog_with_own_transfer(),
+    )
+
+    assert totals.own_transfer.count == 2
+    assert totals.own_transfer.outflow == Decimal("-2000.00")
+    assert totals.own_transfer.inflow == Decimal("300.00")
+    assert totals.own_transfer.undecided_count == 1
+
+    assert totals.transfer.count == 1
+    assert totals.transfer.outflow == Decimal("-900.00")
+    labels = [c.label for root in totals.transfer_by_category for c in root.children]
+    assert labels == ["Transferências > Pagamento de cartão"]
+    assert totals.net == Decimal("0")
+
+
+def test_own_transfer_guess_without_evidence_stays_in_the_totals():
+    """A sugestão do LLM sem evidência mantém o `kind` do sinal até o titular
+    responder — e um Pix recebido assim continua contando como receita."""
+    totals = summarize(
+        [row("INCOME", CONTA_PROPRIA, inflow="500.00", status="NEEDS_REVIEW")],
+        catalog_with_own_transfer(),
+    )
+
+    assert totals.own_transfer.count == 0
+    assert totals.income.total == Decimal("500.00")
+    assert totals.income.undecided_count == 1
+
+
+# ---------------------------------------------------------------------------
+# Série mensal
+# ---------------------------------------------------------------------------
+
+
+def test_month_starts_cover_partial_months_and_year_turn():
+    assert month_starts(date(2026, 11, 15), date(2027, 2, 3)) == [
+        date(2026, 11, 1),
+        date(2026, 12, 1),
+        date(2027, 1, 1),
+        date(2027, 2, 1),
+    ]
+    assert month_starts(date(2026, 8, 1), date(2026, 8, 31)) == [date(2026, 8, 1)]
+
+
+def test_series_uses_the_same_rules_as_the_summary_and_keeps_empty_months():
+    """Cada mês sai de `summarize`: a fatura fica fora, o estorno abate, o que não
+    é real fica fora — e o mês sem lançamento aparece zerado, não some."""
+    june, july, august = date(2026, 6, 1), date(2026, 7, 1), date(2026, 8, 1)
+    series = summarize_by_month(
+        [
+            (june, row("INCOME", SALARIO, inflow="5000.00")),
+            (june, row("EXPENSE", DELIVERY, outflow="-300.00")),
+            (june, row("EXPENSE", DELIVERY, inflow="40.00")),
+            (june, row("TRANSFER", PAGAMENTO_CARTAO, outflow="-1200.00")),
+            (june, row("EXPENSE", None, outflow="-10.00", status="PENDING")),
+            (june, row("EXPENSE", DELIVERY, outflow="-99.00", currency="USD")),
+            (august, row("EXPENSE", SUPERMERCADO, outflow="-500.00")),
+        ],
+        catalog(),
+        [june, july, august],
+    )
+
+    assert [m.month for m in series] == [june, july, august]
+    first, empty, last = series
+    assert first.income == Decimal("5000.00")
+    assert first.expense == Decimal("-270.00")
+    assert first.net == Decimal("4730.00")
+    assert first.undecided_count == 1
+    assert (empty.income, empty.expense, empty.net) == (Decimal("0"), Decimal("0"), Decimal("0"))
+    assert last.net == Decimal("-500.00")

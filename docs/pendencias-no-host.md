@@ -1,8 +1,9 @@
 # Pendências na máquina do app
 
-O código é escrito em sessões na nuvem, que não alcançam a máquina onde o app de
-fato roda — Docker Desktop, o Ollama na GPU e o banco com o extrato real. Tudo
-o que só pode ser executado **lá** entra aqui, em ordem, com o motivo.
+O código é escrito numa máquina de desenvolvimento, com dados sintéticos, que não
+alcança a máquina onde o app de fato roda — Docker Desktop, o Ollama na GPU e o
+banco com o extrato real. Tudo o que só pode ser executado **lá** entra aqui, em
+ordem, com o motivo.
 
 Item novo vai no fim. Feito, sai da lista (o histórico fica no git).
 
@@ -98,6 +99,9 @@ docker compose exec backend alembic upgrade head
   usa volume nomeado (`pgdata`) e não é tocado.
 - A migration `0006` tira nome, CPF/CNPJ e conta de terceiros do `raw_payload` já
   gravado. É **irreversível**, de propósito.
+- Se o `up` parar em `ports are not available: ... 127.0.0.1:5432 ... forbidden
+  by its access permissions`, o código ainda é o anterior a esta correção: o banco
+  deixou de publicar porta no host. `git pull` de novo e repita.
 
 **Conferir que nada mais escuta na rede** (PowerShell ou cmd):
 
@@ -105,14 +109,16 @@ docker compose exec backend alembic upgrade head
 netstat -ano | findstr ":3000 :8000 :5432 :11434"
 ```
 
-Toda linha `LISTENING` tem de mostrar `127.0.0.1`. Se a do `11434` (Ollama)
+Toda linha `LISTENING` da 3000 e da 8000 tem de mostrar `127.0.0.1`. A 5432 não
+deve aparecer: o banco não é mais publicado no host — se aparecer, é outro
+programa do Windows (um Postgres instalado à parte, por exemplo). Se a do `11434` (Ollama)
 mostrar `0.0.0.0`, ele está aberto para a rede: é configuração do Ollama no
 Windows (`OLLAMA_HOST`), fora deste repositório, e o container o alcança por
 `host.docker.internal` mesmo sem isso — confirme com `GET /health/ollama` depois
 de fechar.
 
-**Recomendado — trocar as senhas do banco.** As portas já não saem da máquina,
-mas o `postgres` é superusuário e qualquer processo local o alcança. O volume já
+**Recomendado — trocar as senhas do banco.** O banco já não tem porta no host,
+mas o `postgres` é superusuário e a senha padrão é a do exemplo. O volume já
 existe, então trocar no `.env` não basta:
 
 ```bash
@@ -136,3 +142,116 @@ Trava a tabela por alguns segundos; com o app parado, é imperceptível.
 valor nele, mas os docs descrevem o perfil do extrato real (quantidade de
 lançamentos, parcelas vindas de pessoa jurídica, aplicações em renda variável).
 Torná-lo privado é Settings → General → Danger Zone → Change visibility.
+
+## 5. Conta própria por evidência, Pix enviado como despesa e regras
+
+**Quando:** depois do merge do branch `melhorias-transferencias`. Se os itens 1, 3
+e 4 ainda não foram feitos, este comando cobre os três:
+
+```bash
+git checkout master && git pull
+docker compose up -d --build --renew-anon-volumes
+docker compose exec backend alembic upgrade head
+```
+
+- A `0007` cria `transactions.counterparty_is_holder` e `category_rule_id`.
+- A `0008` move `Pix enviado` para `Outros` como despesa. Decisão do LLM nessa
+  categoria **volta para a fila** — de propósito: o rótulo mudou de significado.
+
+**Sync completo, para calcular a contraparte do histórico.** A `0006` apagou o
+`paymentData` antigo, então só uma releitura da Pluggy preenche o flag. O `id` da
+conexão (não é o `itemId` da Pluggy) sai de:
+
+```bash
+curl -s http://localhost:8000/connections | python -m json.tool | grep -E '"(id|pluggy_item_id)"'
+```
+
+```bash
+curl -s -X POST "http://localhost:8000/connections/<id>/sync?full=true&force=true"
+```
+
+O sync encadeia a categorização: primeiro o passo de regras (conta própria, sem
+GPU), depois o Ollama para o que voltou à fila pela `0008`.
+
+**Conferir que a detecção tem com o que trabalhar** — é a parte que a máquina de
+desenvolvimento não alcança, porque não sabe se o MeuPluggy de fato manda o CPF do
+titular e o de quem pagou/recebeu. Ligue o diagnóstico no `.env`
+(`ENABLE_PLUGGY_DIAGNOSTICS=true`, depois `docker compose up -d --force-recreate
+backend`) e:
+
+```bash
+curl -s "http://localhost:8000/pluggy/diagnostics?item_id=<itemId>" | python -m json.tool | grep -A4 -E '"titular"|"contraparte"'
+```
+
+- `titular.documentos` tem de ser **1** (o seu CPF). Se for 0, as contas não trazem
+  `taxNumber` — anote e traga para a próxima sessão: a alternativa é o produto
+  `IDENTITY` da Pluggy.
+- Em cada conta, `contraparte.titular` deve ser maior que zero se houver Pix entre
+  contas suas na primeira página; `sem_dado` alto quer dizer que a Pluggy não
+  mandou `paymentData`.
+
+Desligue o diagnóstico de novo depois.
+
+**Números** (o mesmo `psql` dos itens anteriores):
+
+```bash
+docker compose exec db psql -U postgres -d finance \
+  -c "SELECT counterparty_is_holder, count(*) FROM transactions WHERE deleted_at IS NULL GROUP BY 1;" \
+  -c "SELECT c.name, t.category_source, count(*), sum(t.amount) FROM transactions t JOIN categories c ON c.id = t.category_id WHERE c.name IN ('Transferência entre contas próprias', 'Pix enviado') GROUP BY 1, 2 ORDER BY 1, 2;" \
+  -c "SELECT count(*) AS pix_enviado_manual FROM transactions t JOIN categories c ON c.id = t.category_id WHERE c.name = 'Pix enviado' AND t.category_source = 'MANUAL';"
+```
+
+- A primeira diz quanto do extrato tem evidência (`t`), não tem (`f`) ou não veio
+  com dado (vazio).
+- A segunda: `RULE` em conta própria é o que a evidência decidiu.
+- A terceira: correções suas que estavam em `Pix enviado` e herdaram `EXPENSE` na
+  `0008`. Se alguma era transferência para conta sua, responda de novo no extrato.
+
+**Conferir no painel** (agosto): as transferências entre contas suas aparecem só
+na nota de "Fora dos totais"; Receitas não deve mais ter o Pix que você mandou para
+si mesmo. A fila de `/revisao` vai ter os `Pix enviado` com a pergunta "com o que
+foi gasto?" — marque "sempre assim com [trecho]" nos que se repetem.
+
+## 6. Acabamento da Fase 4: frontend em produção, extrato, tendência e calibração
+
+**Quando:** depois do merge do branch `fase-4-acabamento`. Ele já contém
+`melhorias-transferencias` e o PR #5; se os itens 1, 3, 4 e 5 ainda não foram
+feitos, este comando cobre os quatro:
+
+```bash
+git checkout master && git pull
+docker compose up -d --build
+docker compose exec backend alembic upgrade head
+```
+
+- **Sem migration nova nesta etapa.** O `upgrade head` só faz diferença para quem
+  pulou o item 5.
+- **O frontend passa a subir como build de produção** (`next build` + servidor
+  standalone): sem `next dev`, sem polling de arquivo, páginas já compiladas.
+  Medido na máquina de desenvolvimento: ~0,3 s por página e ~90 MB de memória. A
+  primeira build leva cerca de um minuto.
+- Daqui em diante, **mudança de frontend só chega com**
+  `docker compose up -d --build frontend` — não há hot reload nesta máquina, e a
+  conferência de hot reload do item 1 deixa de valer.
+- **Não ponha `COMPOSE_FILE` no `.env` desta máquina.** É ele que liga o modo de
+  desenvolvimento (`docker-compose.dev.yml`).
+
+**Conferir:**
+
+1. `docker compose logs --tail 5 frontend` mostra `Ready in ...ms`, e não
+   `next dev`.
+2. **Painel, gráfico "Últimos 6 meses".** Passar o mouse numa coluna mostra
+   receitas, despesas e resultado; clicar abre aquele mês. O mês de agosto no
+   gráfico tem de bater com os cards de agosto — os dois saem da mesma soma, e uma
+   diferença é bug.
+3. **Extrato → "Exportar CSV".** Baixa `transacoes-AAAA-MM-DD.csv`. Abrir no Excel:
+   colunas separadas, acentos certos, valores como número (vírgula decimal).
+4. **Revisão → "Quanto o LLM acerta"**, no fim da página. Anotar o acerto das
+   faixas 0,70–0,90 e 0,90–1,00 e quantas respostas cada uma tem — é o dado para
+   decidir se `LOW_CONFIDENCE = 0.70` sobe. Com menos de 20 por faixa, ainda é
+   cedo.
+5. **Revisão → "Categorizar N na fila"** aparece quando há linha `PENDING`. Com o
+   Ollama ligado, ele processa e a tela se atualiza sozinha ao fim.
+6. Se o consentimento de alguma conexão vence em menos de 30 dias, o aviso aparece
+   no topo de todas as telas.
+7. O `netstat` do item 4 continua valendo: a 3000 só em `127.0.0.1`.

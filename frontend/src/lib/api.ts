@@ -99,8 +99,41 @@ export type Transaction = {
   // É NULL depois de uma correção manual: o número passa a morar em
   // `categorization_reviews`, no backend.
   category_confidence: Money | null;
+  // Qual regra do titular decidiu. NULL com `category_source = "RULE"` é a regra
+  // embutida de conta própria.
+  category_rule_id: string | null;
   pluggy_category_id: string | null;
   pluggy_category_name: string | null;
+  // O outro lado é o próprio titular? Só o booleano chega aqui — o CPF que o
+  // decidiu nunca sai do sync.
+  counterparty_is_holder: boolean | null;
+  // Calculados no servidor, para a regra não ter uma segunda cópia aqui.
+  review_question: string | null;
+  suggested_rule_pattern: string | null;
+};
+
+export type CategorizedTransaction = Transaction & {
+  rule_id: string | null;
+  rule_applied: number | null;
+};
+
+// Parâmetro de URL com quantas linhas a regra recém-criada atualizou. Vai pela URL
+// porque, na fila de revisão, a linha respondida some da lista — e um aviso em
+// estado do componente sumiria junto. Mora aqui, e não no `category-picker`: um
+// valor importado de módulo "use client" chega ao Server Component como
+// referência de cliente, não como a string.
+export const RULE_APPLIED_PARAM = "regra_aplicada";
+
+export type Rule = {
+  id: string;
+  match_type: string;
+  pattern: string | null;
+  category_id: string;
+  // NULL quando a categoria foi desativada depois: a regra para de valer.
+  category_label: string | null;
+  is_active: boolean;
+  created_at: string;
+  applied_count: number;
 };
 
 export type CategorizationStatus =
@@ -135,6 +168,7 @@ export type CategorizationStatusRead = {
   tenant_id: string;
   running: boolean;
   queue: QueueCounts;
+  last_outcome: CategorizationOutcome | null;
 };
 
 // --- Dashboard ---------------------------------------------------------------
@@ -186,6 +220,63 @@ export type DashboardSummary = {
   undecided: { pending: number; needs_review: number; failed: number };
   other_currency_count: number;
   latest_date: string | null;
+  // Transferência entre contas próprias: fora de receita, despesa e `transfer`.
+  own_transfer: KindTotal;
+  own_transfer_category_id: string | null;
+  // Saldo das contas na última coleta — fotografia, não fluxo. NULL com filtro de
+  // cartão.
+  current_balance: Money | null;
+  balance_updated_at: string | null;
+};
+
+// Espelha `MonthlySeriesRead`: um item por mês, inclusive os sem lançamento.
+export type MonthTotals = {
+  month: string; // primeiro dia do mês, "2026-08-01"
+  income: Money;
+  expense: Money; // negativa
+  net: Money;
+  undecided_count: number;
+};
+
+export type MonthlySeries = {
+  date_from: string;
+  date_to: string;
+  account_id: string | null;
+  currency_code: string;
+  months: MonthTotals[];
+};
+
+// --- Calibração ----------------------------------------------------------------
+// Espelha `CalibrationRead`: o acerto do LLM por faixa de confiança, medido pelas
+// respostas do titular. Os limites chegam como string, como todo Decimal.
+
+export type CalibrationBucket = {
+  lower: string;
+  upper: string;
+  reviews: number;
+  confirmed: number;
+};
+
+export type Calibration = {
+  threshold: string;
+  reviews: number;
+  confirmed: number;
+  buckets: CalibrationBucket[];
+  without_confidence: CalibrationBucket;
+};
+
+export type CategorizationOutcome = {
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  processed: number;
+  categorized: number;
+  needs_review: number;
+  failed: number;
+  by_rule: number;
+  returned_to_queue: number;
+  error: Record<string, unknown> | null;
+  warnings: string[];
 };
 
 export type Page<T> = {
@@ -232,11 +323,46 @@ export function formatConfidence(value: Money | null): string {
   });
 }
 
+/** "conta · Conta Corrente" / "cartão · Nubank". Com mais de uma conexão, só
+ *  "conta" e "cartão" não dizem de onde veio o lançamento. */
+export function accountLabel(account: Account | undefined, max = 22): string {
+  if (!account) return "—";
+  const tipo = account.type === "CREDIT" ? "cartão" : "conta";
+  return `${tipo} · ${account.name.slice(0, max)}`;
+}
+
 export const KIND_LABEL: Record<Kind, string> = {
   INCOME: "entrada",
   EXPENSE: "saída",
   TRANSFER: "transferência",
 };
+
+export const SOURCE_LABEL: Record<CategorySource, string> = {
+  PLUGGY: "Pluggy",
+  RULE: "regra",
+  EMBEDDING: "embedding",
+  LLM: "LLM",
+  MANUAL: "você",
+};
+
+/** Classe do valor por sinal. Despesa fica na tinta normal — o sinal já diz que
+ *  saiu, e uma tela inteira em vermelho não destacaria nada. */
+export function amountClass(value: Money): string {
+  return value.startsWith("-") ? "amount-negative" : "amount-positive";
+}
+
+// Dias até o consentimento do Open Finance expirar. A conexão morre junto, e o
+// aviso tem de vir antes — depois, a coleta simplesmente para.
+export const CONSENT_WARNING_DAYS = 30;
+
+export function daysUntil(value: string, now: Date = new Date()): number {
+  return Math.ceil((new Date(value).getTime() - now.getTime()) / 86_400_000);
+}
+
+// O fuso do titular. O container do Next roda em UTC: sem o fuso explícito, todo
+// horário formatado num Server Component sai três horas adiantado, e o "mês
+// corrente" vira o seguinte nas primeiras horas do dia 1º.
+export const FUSO = "America/Sao_Paulo";
 
 export function formatDate(value: string | null): string {
   if (!value) return "—";
@@ -249,5 +375,6 @@ export function formatDate(value: string | null): string {
   return new Date(value).toLocaleString("pt-BR", {
     dateStyle: "short",
     timeStyle: "short",
+    timeZone: FUSO,
   });
 }

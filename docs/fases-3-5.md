@@ -402,9 +402,9 @@ não plano:
 - **Limite que fica:** `description_raw` costuma trazer o nome do remetente
   ("PIX RECEBIDO FULANO"). É o insumo do LLM e não tem como sair sem perder a
   categorização. Se a Fase 5 criptografar algo, é por aqui que começa.
-- **Acesso só local, por construção.** Portas em `127.0.0.1`, `Host` validado no
-  backend e no Next, escrita de outra origem recusada, e o backend se recusa a
-  subir com host de rede configurado. Autenticação continua ⚠️ — e passa a ser
+- **Acesso só local, por construção.** Portas em `127.0.0.1` (o banco, sem porta
+  no host), `Host` validado no backend e no Next, escrita de outra origem
+  recusada, e o backend se recusa a subir com host de rede configurado. Autenticação continua ⚠️ — e passa a ser
   pré-requisito explícito para qualquer acesso de fora da máquina.
 
 ### O que realmente precisa de criptografia
@@ -448,8 +448,10 @@ que o consentimento sobrevive à conexão que o originou.
 
 ### Faltando
 
-⚠️ **Portabilidade** (art. 18, V): exportar os dados do titular em formato
-legível. Não existe nada.
+✅ **Portabilidade** (art. 18, V), na parte das transações:
+`GET /transactions/export.csv`, botão "Exportar CSV" no extrato, com os mesmos
+filtros da tela. ⚠️ Fora dela: contas, regras e o log de revisões. Um export
+completo (JSON com tudo do tenant) fica para quando houver mais de um titular.
 
 ⚠️ **Retenção**: por quanto tempo guardar transações depois de o usuário
 desconectar o banco? Sem política definida, o default é "para sempre", que é
@@ -466,7 +468,7 @@ autenticação real.
 |---|---|
 | Autenticação inexistente (`X-Tenant-Id` é confiado cegamente) | bloqueia qualquer exposição pública |
 | `dedup_seq` numerado por lote quebra em extratos com sobreposição parcial | só importa se OFX/CSV virar caminho principal |
-| `test_every_tenant_table_has_rls_enabled` itera `TENANT_SCOPED_TABLES` — tabela nova fora da lista escapa | melhoraria detectando qualquer tabela com coluna `tenant_id` |
+| ~~`test_every_tenant_table_has_rls_enabled` itera `TENANT_SCOPED_TABLES` — tabela nova fora da lista escapa~~ | ✅ `test_every_table_with_tenant_id_is_declared_tenant_scoped` varre o catálogo e falha com tabela que tem `tenant_id` fora da lista |
 | ~~Sinal invertido em conta de crédito por alguns connectors~~ | ✅ resolvido na Fase 2: a normalização decide pelo `type`, não pelo sinal |
 | ~~Tier gratuito permite disparar atualização de item?~~ | ✅ respondido na Fase 2: não (`REQUEST_REFRESH_BY_DEFAULT = False`) |
 | ~~`qwen3.5:9b` respeita o `enum` do schema na prática?~~ | ✅ sim, 10/10 na primeira rodada real |
@@ -474,9 +476,10 @@ autenticação real.
 | **A fronteira principal × rendimento depende do prompt** | regra 4 do `SYSTEM_PROMPT`; mexer nela sem conferir "Valor recebido de Investimentos" transforma receita em transferência |
 | **"Pension"/"Retirement" e "Automatic investment" ficaram sem de/para** | duas categorias da Pluggy disputando uma nossa; `pluggy_category_id` é coluna única |
 | ~~`Pix recebido` é `TRANSFER` e engole receita~~ | ✅ migration `0004`: movido para `Receitas` (`INCOME`); a receita reconhecida foi de <1% para ~100% do que entrou |
-| **`Pix enviado` continua `TRANSFER`** | espelho não resolvido: pagar alguém por serviço é despesa. A regra 3b manda preferir a categoria do que foi pago, mas o resto fica fora dos gastos |
-| **O laço de aprendizado não existe** | o LLM não vê as correções `MANUAL`; realimentar é a pipeline híbrida. A tela já existe, e `categorization_reviews` é o insumo — falta a camada que lê dali |
-| **Limiar `LOW_CONFIDENCE = 0.70` continua sem calibração** | ele *dispara* (70 dos 137 `NEEDS_REVIEW`), e agora **há como medir**: `categorization_reviews` guarda `previous_confidence` ao lado da resposta. Falta volume de correções |
+| ~~`Pix enviado` continua `TRANSFER`~~ | ✅ migration `0008`: `Outros > Pix enviado`, `EXPENSE`. Escolhê-la é pergunta ("com o que foi gasto?"), `NEEDS_REVIEW` com qualquer confiança. A conta própria passou a ter caminho próprio, por evidência |
+| ~~Transferência entre contas próprias depende do palpite do LLM~~ | ✅ `counterparty_is_holder` (CPF/nome da contraparte comparado em memória no sync, só o booleano gravado) e o passo de regras do job. 🔬 Falta confirmar no host que o MeuPluggy manda `taxNumber` e `paymentData.documentNumber` — `docs/pendencias-no-host.md`, item 5 |
+| **O laço de aprendizado existe pela metade** | ✅ regras do titular: "sempre assim com [trecho]" na revisão vira `category_rules` CONTAINS, aplicada antes do LLM. ⚠️ O LLM continua sem ver as correções `MANUAL` que não viraram regra; embeddings seguem fora |
+| **Limiar `LOW_CONFIDENCE = 0.70` continua sem calibração** | ele *dispara* (70 dos 137 `NEEDS_REVIEW`), e agora **é medido**: `GET /categorization/calibration` e o quadro "Quanto o LLM acerta" em `/revisao` mostram o acerto por faixa de confiança. Falta volume de respostas (≥ 20 por faixa) para decidir |
 | ~~O dashboard não existe~~ | ✅ `/painel` e `GET /dashboard/summary`; índice com `kind` medido e descartado (0,7 ms com 50 mil linhas sintéticas). Falta conferir contra o extrato real |
 | Descrição corrigida na origem não invalida a categoria já gravada | escape é `POST /categorization/reset`, não invalidação automática |
 | O lock de categorização é por processo, como o do sync | ambos deixam de valer com `uvicorn --workers > 1` |

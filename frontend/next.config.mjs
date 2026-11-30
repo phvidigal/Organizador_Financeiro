@@ -1,14 +1,20 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  // O código chega por bind mount vindo do Windows, onde o Docker não propaga
-  // eventos de filesystem. Sem polling, o hot reload simplesmente não dispara.
-  webpack: (config) => {
-    config.watchOptions = { poll: 1000, aggregateTimeout: 300 };
+  // Servidor autocontido em `.next/standalone`: é o que a imagem `prod` do
+  // Dockerfile copia, sem o `node_modules` inteiro.
+  output: "standalone",
+  // Só no `next dev`: o código chega por bind mount vindo do Windows, onde o Docker
+  // não propaga eventos de filesystem. Sem polling, o hot reload não dispara. No
+  // build de produção não há o que vigiar.
+  webpack: (config, { dev }) => {
+    if (dev) config.watchOptions = { poll: 1000, aggregateTimeout: 300 };
     return config;
   },
-  // Sem CSP de propósito: o `next dev`, que é o que o compose roda, precisa de
-  // `unsafe-eval`, e uma CSP que o permite não protege de nada que importe aqui.
+  // Sem CSP por ora: a hidratação do App Router usa scripts inline, e uma CSP que
+  // os aceite sem nonce não protege de nada que importe aqui. Com o build de
+  // produção, uma CSP com nonce no `middleware.ts` passou a ser possível — está nas
+  // melhorias em aberto.
   async headers() {
     return [
       {

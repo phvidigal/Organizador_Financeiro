@@ -12,12 +12,14 @@ from app.core.tenancy import get_tenant_session, resolve_tenant_id
 from app.models.enums import CategorizationStatus, CategorySource
 from app.models.transaction import Transaction
 from app.schemas.categorization import (
+    CalibrationRead,
     CategorizationOutcomeRead,
     CategorizationResetRead,
     CategorizationStatusRead,
     QueueCountsRead,
 )
 from app.services.categorization import runner
+from app.services.categorization.calibration import load_calibration
 from app.services.categorization.client import OllamaClient
 from app.services.categorization.store import reset_categorization
 
@@ -58,6 +60,8 @@ async def _status(session: AsyncSession, tenant_id: uuid.UUID) -> Categorization
                 categorized=outcome.categorized,
                 needs_review=outcome.needs_review,
                 failed=outcome.failed,
+                by_rule=outcome.by_rule,
+                returned_to_queue=outcome.returned_to_queue,
                 error=outcome.error,
                 warnings=outcome.warnings,
             )
@@ -104,6 +108,18 @@ async def get_categorization_status(
 ) -> CategorizationStatusRead:
     """Estado da categorização. É este o endpoint que a interface põe em polling."""
     return await _status(session, tenant_id)
+
+
+@router.get("/calibration", response_model=CalibrationRead)
+async def get_calibration(
+    session: AsyncSession = Depends(get_tenant_session),
+) -> CalibrationRead:
+    """Quanto o LLM acerta em cada faixa de confiança, segundo as suas respostas.
+
+    É a medida que decide o `LOW_CONFIDENCE`: cada resposta na revisão ou no extrato
+    a uma decisão do LLM conta — confirmar tanto quanto corrigir.
+    """
+    return CalibrationRead.model_validate(await load_calibration(session))
 
 
 @router.post("/reset", response_model=CategorizationResetRead)
