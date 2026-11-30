@@ -67,25 +67,24 @@ services:
       start_period: 20s
 
   frontend:
+    # Build de produção por padrão: é o que a máquina de uso roda. Na máquina de
+    # desenvolvimento, `docker-compose.dev.yml` troca para `next dev` com hot reload
+    # (ver o cabeçalho dele e o README).
     build:
       context: ./frontend
+      target: prod
+      args:
+        # Embutido no bundle no build — trocar exige `up -d --build`.
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
       # Chamadas server-side (React Server Components) saem de dentro da rede do
       # compose, onde `localhost` seria o próprio container do frontend.
       INTERNAL_API_URL: http://backend:8000
-      WATCHPACK_POLLING: "true"  # hot reload através de bind mount vindo do Windows
     ports:
       - "127.0.0.1:3000:3000"
-    volumes:
-      - ./frontend:/app
-      # Volume anônimo: sem ele o bind mount do host (que não tem node_modules)
-      # esconderia os módulos instalados na imagem e o `next dev` não sobe.
-      - /app/node_modules
-      - /app/.next
     depends_on:
       - backend
-    command: npm run dev
 
 volumes:
   pgdata:

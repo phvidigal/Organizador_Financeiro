@@ -50,6 +50,22 @@ docker compose exec backend alembic upgrade head
   categoria; <http://localhost:3000/diagnostico> é o diagnóstico das três conexões
 - API: <http://localhost:8000/docs>
 
+O frontend sobe como **build de produção** (`next build` + servidor standalone):
+páginas já compiladas, sem vigiar arquivo. É o modo da máquina de uso. Mudou o
+código do frontend? `docker compose up -d --build frontend`.
+
+**Na máquina de desenvolvimento**, para ter `next dev` com hot reload, ponha no
+`.env`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml;docker-compose.dev.yml
+```
+
+(`:` no lugar de `;` fora do Windows.) A partir daí todo `docker compose ...` usa
+a sobreposição [`docker-compose.dev.yml`](docker-compose.dev.yml), que monta o
+código e roda `npm run dev`. É também o modo em que `docker compose exec frontend
+npm run typecheck` funciona — a imagem de produção não carrega o TypeScript.
+
 Testes:
 
 ```bash
@@ -170,6 +186,12 @@ legacy/      Protótipo SQLite original, apenas como referência
         contraparte), fora de todos os totais
   - [x] regras do titular: "sempre assim com [trecho]" na revisão, `/regras`
   - [x] `Pix enviado` como despesa, com a pergunta "com o que foi gasto?"
+  - [x] extrato com filtros de período, natureza e situação, agrupado por dia,
+        e exportação CSV (`GET /transactions/export.csv`)
+  - [x] tendência dos últimos 6 meses no painel (`GET /dashboard/monthly`)
+  - [x] calibração do LLM na revisão (`GET /categorization/calibration`): acerto
+        por faixa de confiança, medido pelas respostas do titular
+  - [x] avisos globais de consentimento perto de expirar e de conexão em erro
 - [ ] **Fase 5** — LGPD: criptografia em repouso, retenção e registro de consentimento
 
 O contexto já levantado para as Fases 4 e 5 — decisões tomadas, questões em

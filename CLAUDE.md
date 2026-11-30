@@ -5,9 +5,10 @@ LLM self-hosted (Ollama), multi-tenancy com RLS e conformidade com a LGPD.
 Uso pessoal, um único tenant ativo, schema já preparado para vários.
 
 **Estado:** Fases 0 a 3 concluídas (infra, schema, integração Pluggy,
-categorização por LLM). Fase 4 construída — **tela de revisão**, **painel
-mensal**, **regras do titular** e **conta própria por evidência** —, falta
-conferir o painel contra o extrato real (ver
+categorização por LLM). Fase 4 construída — **tela de revisão** com calibração
+do LLM, **painel mensal** com tendência, **extrato** com filtros e exportação CSV,
+**regras do titular** e **conta própria por evidência** —, falta conferir o
+painel contra o extrato real (ver
 [`docs/pendencias-no-host.md`](docs/pendencias-no-host.md)). O roadmap completo e
 o racional das decisões estão no [README](README.md).
 
@@ -191,6 +192,9 @@ docker compose exec backend ruff check . --fix
 docker compose exec frontend npm run typecheck
 ```
 
+O typecheck só existe no modo dev (ver "Particularidades": a imagem de produção não
+carrega TypeScript nem código-fonte).
+
 - Frontend <http://localhost:3000> (abre o painel; o diagnóstico do setup está em
   `/diagnostico`) · API <http://localhost:8000/docs>
 - `psql`: `docker compose exec db psql -U postgres -d finance`
@@ -213,6 +217,18 @@ docker compose exec frontend npm run typecheck
   Script que reescreve arquivo do repo no Windows deve gravar com `newline="\n"`.
 - **Docker Desktop** pode não estar rodando; precisa ser iniciado à mão no Windows.
 - **Node não está instalado no host do app.** O frontend só roda em container.
+- **O frontend tem dois modos, e o padrão é produção.** `docker-compose.yml` sobe o
+  alvo `prod` do `frontend/Dockerfile` (`next build`, `output: "standalone"`,
+  `node server.js`, usuário `node`) — é o que a máquina de uso roda. A máquina de
+  desenvolvimento põe `COMPOSE_FILE=docker-compose.yml;docker-compose.dev.yml` no
+  `.env` e ganha `next dev` com bind mount e polling. Duas consequências:
+  `NEXT_PUBLIC_API_URL` é embutido **no build** (é `build.args`, trocar exige
+  `--build`); e mudança de frontend só chega à máquina de uso com
+  `docker compose up -d --build frontend`.
+- **Server Component roda em UTC.** Data e hora formatadas no servidor passam por
+  `formatDate` (`lib/api.ts`), que fixa `FUSO = "America/Sao_Paulo"`; o "mês
+  corrente" sai de `lib/periodo.ts`. `toLocaleString` sem `timeZone` mostra três
+  horas adiantado.
 - **Ollama roda fora do Docker**, alcançado em `host.docker.internal:11434`.
   Modelo: `qwen3.5:9b`. Há GPU dedicada — pode chamar uma vez por transação.
   Diagnóstico: `GET /health/ollama`.
@@ -453,13 +469,29 @@ O que é fácil de quebrar sem saber:
   com confiança 0,95 e concordância com a Pluggy nunca entra em `NEEDS_REVIEW`, e
   sem esse caminho ficaria sem conserto.
 
-Frontend em `frontend/src/`: `lib/api.ts` (cliente e tipos),
+Frontend em `frontend/src/`: `lib/api.ts` (cliente, tipos, formatação),
+`lib/periodo.ts` (mês corrente, deslocar, nomes de mês e dia),
 `components/category-picker.tsx` (o controle que grava, com "sempre assim com
-[trecho]"), `components/rule-toggle.tsx`, `components/nav.tsx`,
-`app/revisao/page.tsx`, `app/painel/page.tsx`, `app/regras/page.tsx`. O alias
-`@/*` aponta para `src/`. Constante usada por Server Component mora em
-`lib/api.ts`, nunca num módulo `"use client"`: importada de lá, ela chega como
-referência de cliente, não como valor.
+[trecho]"), `components/row-editor.tsx` (`EditableRow`: a linha do extrato com o
+editor fechado), `components/categorize-button.tsx`, `components/rule-toggle.tsx`,
+`components/trend-chart.tsx`, `components/page-head.tsx` e `components/nav.tsx` +
+`nav-links.tsx`. O alias `@/*` aponta para `src/`. Constante usada por Server
+Component mora em `lib/api.ts`, nunca num módulo `"use client"`: importada de lá,
+ela chega como referência de cliente, não como valor.
+
+- **A barra de topo mora no `layout.tsx`**, não em cada página. Ela busca a
+  contagem da revisão e os avisos de consentimento/conexão; o layout não
+  re-renderiza numa navegação comum, mas re-renderiza em `router.refresh()`, que é
+  o que todo controle que grava chama. Página nova não importa `Nav`.
+- **O editor do extrato é preguiçoso.** `EditableRow` carrega `GET /categories` na
+  primeira abertura (promessa em cache no módulo) e abre numa linha própria, de
+  largura total. Passar a taxonomia para cada linha, como antes, punha 5 mil
+  `<option>` no DOM para corrigir uma.
+- **Calibração** (`app/services/categorization/calibration.py`,
+  `GET /categorization/calibration`): lê `categorization_reviews` com
+  `previous_source = 'LLM'` e conta, por faixa de `previous_confidence`, quantas
+  respostas mantiveram a categoria. É a régua para mexer em `LOW_CONFIDENCE`; a
+  tela marca as faixas com menos de 20 respostas como cedo demais.
 
 ## Fase 4 — como o painel soma
 
@@ -493,6 +525,15 @@ O que é fácil de quebrar sem saber:
 - **O filtro por categoria é o drill-down.** Cada categoria abre `/transacoes` com
   `category_id`, período e `kind` — o mesmo recorte do número clicado, na tela
   onde a linha se corrige.
+- **A série mensal reusa `summarize`.** `GET /dashboard/monthly` agrupa por
+  `date_trunc('month', date)` em `load_monthly` e monta cada mês com
+  `summarize_by_month`, que preenche mês sem lançamento com zero. Uma segunda
+  aritmética para o gráfico divergiria do card do mês. Limite: 36 meses.
+- **A exportação CSV** (`GET /transactions/export.csv`) usa os mesmos filtros da
+  lista (`transaction_filters`), sem paginação. Formato para o Excel em pt-BR:
+  `;`, vírgula decimal, data `dd/mm/aaaa` e BOM. Célula de texto que começa com
+  `= + - @` ganha `'` na frente (`_text_cell`) — a descrição vem do banco do
+  terceiro e não pode virar fórmula na planilha.
 
 ## Fase 5
 

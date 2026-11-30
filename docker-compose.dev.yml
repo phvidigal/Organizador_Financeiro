@@ -1,0 +1,24 @@
+# Sobreposição para a máquina de desenvolvimento: o frontend roda `next dev` com o
+# código montado do host, e recompila a cada gravação.
+#
+# Não é aplicada sozinha. Na máquina de desenvolvimento, ponha no `.env`:
+#
+#   COMPOSE_FILE=docker-compose.yml;docker-compose.dev.yml     (Windows)
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml     (Linux/macOS)
+#
+# e todo `docker compose ...` passa a usar as duas. Na máquina de uso, sem a
+# variável, sobe o build de produção.
+
+services:
+  frontend:
+    build:
+      target: dev
+    environment:
+      WATCHPACK_POLLING: "true"  # hot reload através de bind mount vindo do Windows
+    volumes:
+      - ./frontend:/app
+      # Volumes anônimos: sem eles o bind mount do host (que não tem node_modules)
+      # esconderia os módulos instalados na imagem e o `next dev` não sobe.
+      - /app/node_modules
+      - /app/.next
+    command: npm run dev
