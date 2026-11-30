@@ -1,82 +1,41 @@
 // O dashboard: quanto entrou, quanto saiu e para onde foi, mês a mês.
 //
-// **Nenhum total é calculado aqui.** Tudo sai de `GET /dashboard/summary`, que
-// soma por `kind` e deixa `TRANSFER` de fora — pagamento de fatura e aplicação não
-// são gasto. A transferência entre contas próprias sai até do bloco de
-// transferências e vira uma nota. O cliente só formata, e a única conta que faz é a
-// proporção de cada categoria para desenhar a barra.
+// **Nenhum total é calculado aqui.** Tudo sai de `GET /dashboard/summary` e de
+// `GET /dashboard/monthly`, que somam por `kind` e deixam `TRANSFER` de fora —
+// pagamento de fatura e aplicação não são gasto. A transferência entre contas
+// próprias sai até do bloco de transferências e vira uma nota. O cliente só formata,
+// e a única conta que faz é a proporção de cada categoria para desenhar a barra.
 //
 // **O número provisório é declarado, não escondido.** Linha que ainda espera o LLM
 // ou a revisão entra no total com o `kind` que tem — tirá-la esconderia gasto real
 // —, e a tela diz quanto do total ela representa. É o que impede um "gastei R$ X"
 // de parecer certo quando metade dele é palpite.
 
+import type { Metadata } from "next";
 import Link from "next/link";
 
-import { Nav } from "@/components/nav";
+import { BackendDown, PageHead } from "@/components/page-head";
+import { TrendChart } from "@/components/trend-chart";
 import {
   type Account,
+  accountLabel,
+  amountClass,
   type DashboardSummary,
   formatDate,
   formatMoney,
   type Kind,
   type KindTotal,
   type Money,
+  type MonthlySeries,
   type RootTotal,
   serverFetch,
 } from "@/lib/api";
+import { capitalizar, deslocar, nomeDoMes, type Periodo, periodo } from "@/lib/periodo";
 
-export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Painel" };
 
-// O container roda em UTC. Sem o fuso explícito, nas primeiras horas do dia 1º o
-// "mês corrente" já seria o seguinte enquanto no Brasil ainda é o anterior.
-const FUSO = "America/Sao_Paulo";
-
-type Periodo = { mes: string; from: string; to: string };
-
-function mesCorrente(): string {
-  const partes = new Intl.DateTimeFormat("en-CA", {
-    timeZone: FUSO,
-    year: "numeric",
-    month: "2-digit",
-  }).formatToParts(new Date());
-  const ano = partes.find((p) => p.type === "year")?.value;
-  const mes = partes.find((p) => p.type === "month")?.value;
-  return `${ano}-${mes}`;
-}
-
-function periodo(param: string | undefined): Periodo {
-  const mes = param && /^\d{4}-(0[1-9]|1[0-2])$/.test(param) ? param : mesCorrente();
-  const [ano, m] = mes.split("-").map(Number);
-  // Dia 0 do mês seguinte é o último deste. Tudo em UTC e só aritmética de
-  // calendário: data pura não tem fuso, e `new Date("2026-08-01")` local cairia no
-  // dia anterior no Brasil.
-  const ultimo = new Date(Date.UTC(ano, m, 0)).getUTCDate();
-  return { mes, from: `${mes}-01`, to: `${mes}-${String(ultimo).padStart(2, "0")}` };
-}
-
-function deslocar(mes: string, delta: number): string {
-  const [ano, m] = mes.split("-").map(Number);
-  const alvo = new Date(Date.UTC(ano, m - 1 + delta, 1));
-  return `${alvo.getUTCFullYear()}-${String(alvo.getUTCMonth() + 1).padStart(2, "0")}`;
-}
-
-/** "agosto de 2026". Minúsculo, como o pt-BR escreve; quem quiser maiúscula no
- *  início da frase usa `capitalizar`. */
-function nomeDoMes(mes: string): string {
-  const [ano, m] = mes.split("-").map(Number);
-  return new Intl.DateTimeFormat("pt-BR", {
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(new Date(Date.UTC(ano, m - 1, 1)));
-}
-
-// Não é `text-transform: capitalize`: ele poria maiúscula em toda palavra, e o
-// "de" de "agosto de 2026" viraria "De".
-function capitalizar(texto: string): string {
-  return texto.charAt(0).toUpperCase() + texto.slice(1);
-}
+// Meses da tendência, contando o aberto.
+const TENDENCIA_MESES = 6;
 
 const PERCENT = new Intl.NumberFormat("pt-BR", {
   style: "percent",
@@ -90,10 +49,6 @@ function proporcao(parte: Money, total: Money): number | null {
   if (t === 0) return null;
   const r = Number(parte) / t;
   return r > 0 ? Math.min(r, 1) : null;
-}
-
-function classeDoValor(valor: Money): string {
-  return valor.startsWith("-") ? "amount-negative" : "amount-positive";
 }
 
 function painelHref(mes: string, accountId?: string) {
@@ -112,22 +67,22 @@ export default async function PainelPage({
   const accountId = params.account_id;
 
   const query = new URLSearchParams({ date_from: p.from, date_to: p.to });
-  if (accountId) query.set("account_id", accountId);
+  const serie = new URLSearchParams({
+    date_from: `${deslocar(p.mes, -(TENDENCIA_MESES - 1))}-01`,
+    date_to: p.to,
+  });
+  if (accountId) {
+    query.set("account_id", accountId);
+    serie.set("account_id", accountId);
+  }
 
-  const [summary, accounts] = await Promise.all([
+  const [summary, accounts, monthly] = await Promise.all([
     serverFetch<DashboardSummary>(`/dashboard/summary?${query}`),
     serverFetch<Account[]>("/accounts"),
+    serverFetch<MonthlySeries>(`/dashboard/monthly?${serie}`),
   ]);
 
-  if (!summary.ok) {
-    return (
-      <main>
-        <Nav />
-        <h1>Painel</h1>
-        <p className="status-fail">Backend inacessível — {summary.error}</p>
-      </main>
-    );
-  }
+  if (!summary.ok) return <BackendDown title="Painel" error={summary.error} />;
 
   const s = summary.data;
   const { pending, needs_review, failed } = s.undecided;
@@ -139,45 +94,56 @@ export default async function PainelPage({
       s.own_transfer.count +
       s.other_currency_count ===
     0;
+  // O link leva ao mesmo recorte do número: só a conta própria que saiu dos totais
+  // (`kind = TRANSFER`), não a sugestão que ainda espera resposta.
   const extratoDaContaPropria = s.own_transfer_category_id
     ? `/transacoes?${new URLSearchParams({
         category_id: s.own_transfer_category_id,
         date_from: p.from,
         date_to: p.to,
+        kind: "TRANSFER",
         ...(accountId ? { account_id: accountId } : {}),
       })}`
     : null;
+  const conta = accounts.ok ? accounts.data.find((a) => a.id === accountId) : undefined;
 
   return (
-    <main className="wide">
-      <Nav />
-      <h1>Painel</h1>
-
-      <p className="row">
-        <Link className="chip" href={painelHref(deslocar(p.mes, -1), accountId)}>
-          ←
-        </Link>
-        <strong className="month">{capitalizar(nomeDoMes(p.mes))}</strong>
-        <Link className="chip" href={painelHref(deslocar(p.mes, 1), accountId)}>
-          →
-        </Link>
-      </p>
+    <main>
+      <PageHead
+        title="Painel"
+        subtitle={
+          <>
+            {capitalizar(nomeDoMes(p.mes))}
+            {conta ? ` · ${accountLabel(conta, 40)}` : " · todas as contas"}
+          </>
+        }
+      >
+        <nav className="month-nav" aria-label="Mês">
+          <Link href={painelHref(deslocar(p.mes, -1), accountId)} aria-label="Mês anterior">
+            ←
+          </Link>
+          <span className="month">{capitalizar(nomeDoMes(p.mes))}</span>
+          <Link href={painelHref(deslocar(p.mes, 1), accountId)} aria-label="Próximo mês">
+            →
+          </Link>
+        </nav>
+      </PageHead>
 
       {accounts.ok && accounts.data.length > 1 && (
-        <p className="row">
+        <div className="chip-group" style={{ marginBottom: "1rem" }}>
           <Link className={"chip" + (accountId ? "" : " chip-active")} href={painelHref(p.mes)}>
             todas as contas
           </Link>
-          {accounts.data.map((conta) => (
+          {accounts.data.map((c) => (
             <Link
-              className={"chip" + (conta.id === accountId ? " chip-active" : "")}
-              key={conta.id}
-              href={painelHref(p.mes, conta.id)}
+              className={"chip" + (c.id === accountId ? " chip-active" : "")}
+              key={c.id}
+              href={painelHref(p.mes, c.id)}
             >
-              {conta.type === "CREDIT" ? "cartão" : "conta"} · {conta.name.slice(0, 22)}
+              {accountLabel(c)}
             </Link>
           ))}
-        </p>
+        </div>
       )}
 
       {vazio ? (
@@ -189,8 +155,10 @@ export default async function PainelPage({
             <Total titulo="Despesas" valor={s.expense} />
             <div className="card">
               <h2>Resultado</h2>
-              <div className={"kpi " + classeDoValor(s.net)}>{formatMoney(s.net)}</div>
-              <p className="muted">receitas menos despesas · transferências fora</p>
+              <div className={"kpi" + (s.net.startsWith("-") ? " kpi-negative" : "")}>
+                {formatMoney(s.net)}
+              </div>
+              <p className="kpi-note">receitas menos despesas · transferências fora</p>
             </div>
             {/* Fotografia, não fluxo: não fecha com o resultado do mês, e o texto diz
                 isso — num app de finanças "saldo" é o que está na conta, e a
@@ -198,14 +166,12 @@ export default async function PainelPage({
             {s.current_balance !== null && (
               <div className="card">
                 <h2>Saldo em conta</h2>
-                <div className={"kpi " + classeDoValor(s.current_balance)}>
+                <div className={"kpi" + (s.current_balance.startsWith("-") ? " kpi-negative" : "")}>
                   {formatMoney(s.current_balance)}
                 </div>
-                <p className="muted">
-                  {accountId ? "nesta conta" : "nas contas correntes"}
+                <p className="kpi-note">
+                  agora, não no mês · {accountId ? "nesta conta" : "contas correntes, sem cartão"}
                   {s.balance_updated_at && <> · coleta de {formatDate(s.balance_updated_at)}</>}
-                  <br />
-                  agora, não no mês — cartão fora
                 </p>
               </div>
             )}
@@ -213,59 +179,81 @@ export default async function PainelPage({
 
           {semDecisao > 0 && (
             <p className="notice">
-              {semDecisao} lançamento(s) deste período ainda sem decisão
-              {needs_review > 0 && (
-                <>
-                  {" "}
-                  · {needs_review} aguardando você na <Link href="/revisao">revisão</Link>
-                </>
-              )}
-              {pending > 0 && <> · {pending} na fila do LLM</>}
-              {failed > 0 && <> · {failed} com falha</>}. Eles já estão nos totais, com o
-              valor e a natureza provisórios — até a categorização, uma transferência
-              conta como gasto.
+              <span className="notice-icon" aria-hidden="true">
+                i
+              </span>
+              <span>
+                {semDecisao} lançamento(s) deste mês ainda sem decisão
+                {needs_review > 0 && (
+                  <>
+                    {" "}
+                    · <Link href="/revisao">{needs_review} aguardando você na revisão</Link>
+                  </>
+                )}
+                {pending > 0 && <> · {pending} na fila do LLM</>}
+                {failed > 0 && <> · {failed} com falha</>}. Já estão nos totais, com valor e
+                natureza provisórios — até a categorização, uma transferência conta como
+                gasto.
+              </span>
             </p>
           )}
 
           {s.other_currency_count > 0 && (
-            <p className="notice">
-              {s.other_currency_count} lançamento(s) em moeda diferente de{" "}
-              {s.currency_code} ficaram fora dos totais.
+            <p className="notice notice-warn">
+              <span className="notice-icon" aria-hidden="true">
+                !
+              </span>
+              <span>
+                {s.other_currency_count} lançamento(s) em moeda diferente de{" "}
+                {s.currency_code} ficaram fora dos totais.
+              </span>
             </p>
           )}
 
-          <Quebra
-            titulo="Para onde foi"
-            kind="EXPENSE"
-            raizes={s.expense_by_category}
-            total={s.expense.total}
-            periodo={p}
-            accountId={accountId}
-          />
-          <Quebra
-            titulo="De onde veio"
-            kind="INCOME"
-            raizes={s.income_by_category}
-            total={s.income.total}
-            periodo={p}
-            accountId={accountId}
-          />
+          {monthly.ok && (
+            <section className="card">
+              <h2>Últimos {TENDENCIA_MESES} meses</h2>
+              <TrendChart
+                months={monthly.data.months}
+                selected={p.mes}
+                hrefFor={(mes) => painelHref(mes, accountId)}
+              />
+            </section>
+          )}
+
+          <div className="panel-grid">
+            <Quebra
+              titulo="Para onde foi"
+              kind="EXPENSE"
+              raizes={s.expense_by_category}
+              total={s.expense.total}
+              periodo={p}
+              accountId={accountId}
+            />
+            <Quebra
+              titulo="De onde veio"
+              kind="INCOME"
+              raizes={s.income_by_category}
+              total={s.income.total}
+              periodo={p}
+              accountId={accountId}
+            />
+          </div>
 
           {(s.transfer.count > 0 || s.own_transfer.count > 0) && (
-            <section>
-              <h2 className="section">Fora dos totais</h2>
+            <section className="card">
+              <h2>Fora dos totais</h2>
               {s.transfer.count > 0 && (
                 <>
-                  <p className="muted">
+                  <p style={{ margin: 0 }}>
                     {s.transfer.count} transferência(s) — dinheiro que só mudou de lugar:
                     pagamento de fatura, aplicação e resgate. Entrou{" "}
-                    <span className="amount-positive">{formatMoney(s.transfer.inflow)}</span>,
-                    saiu{" "}
-                    <span className="amount-negative">{formatMoney(s.transfer.outflow)}</span>.
+                    <strong>{formatMoney(s.transfer.inflow)}</strong>, saiu{" "}
+                    <strong>{formatMoney(s.transfer.outflow)}</strong>.
                   </p>
                   <details>
-                    <summary className="muted">ver por categoria</summary>
-                    <Quebra
+                    <summary>ver por categoria</summary>
+                    <QuebraTabela
                       kind="TRANSFER"
                       raizes={s.transfer_by_category}
                       total={null}
@@ -276,12 +264,11 @@ export default async function PainelPage({
                 </>
               )}
               {s.own_transfer.count > 0 && (
-                <p className="muted">
+                <p style={{ marginBottom: 0 }}>
                   {s.own_transfer.count} transferência(s) entre suas contas não entram em
                   nada — o dinheiro não saiu de casa. Saiu{" "}
-                  <span className="amount-negative">{formatMoney(s.own_transfer.outflow)}</span>
-                  , entrou{" "}
-                  <span className="amount-positive">{formatMoney(s.own_transfer.inflow)}</span>
+                  <strong>{formatMoney(s.own_transfer.outflow)}</strong>, entrou{" "}
+                  <strong>{formatMoney(s.own_transfer.inflow)}</strong>
                   {s.own_transfer.undecided_count > 0 && (
                     <> ({s.own_transfer.undecided_count} ainda sem decisão)</>
                   )}
@@ -301,13 +288,13 @@ function Total({ titulo, valor }: { titulo: string; valor: KindTotal }) {
   return (
     <div className="card">
       <h2>{titulo}</h2>
-      <div className={"kpi " + classeDoValor(valor.total)}>{formatMoney(valor.total)}</div>
-      <p className="muted">
+      <div className="kpi">{formatMoney(valor.total)}</div>
+      <p className="kpi-note">
         {valor.count} lançamento(s)
         {valor.undecided_count > 0 && (
           <>
-            <br />
-            inclui {formatMoney(valor.undecided_total)} sem decisão ({valor.undecided_count})
+            {" "}
+            · inclui {formatMoney(valor.undecided_total)} sem decisão ({valor.undecided_count})
           </>
         )}
       </p>
@@ -315,22 +302,33 @@ function Total({ titulo, valor }: { titulo: string; valor: KindTotal }) {
   );
 }
 
-function Quebra({
-  titulo,
-  kind,
-  raizes,
-  total,
-  periodo,
-  accountId,
-}: {
-  titulo?: string;
+type QuebraProps = {
   kind: Kind;
   raizes: RootTotal[];
   // `null` esconde a coluna de proporção: transferência não é fatia de nada.
   total: Money | null;
   periodo: Periodo;
   accountId?: string;
-}) {
+};
+
+function Quebra({ titulo, ...props }: QuebraProps & { titulo: string }) {
+  return (
+    <section className="card card-flush">
+      <h2 className="card-title" style={{ padding: "1rem 1.25rem 0" }}>
+        {titulo}
+      </h2>
+      {props.raizes.length === 0 ? (
+        <p className="muted" style={{ padding: "0 1.25rem 0.5rem" }}>
+          Nada neste mês.
+        </p>
+      ) : (
+        <QuebraTabela {...props} />
+      )}
+    </section>
+  );
+}
+
+function QuebraTabela({ kind, raizes, total, periodo, accountId }: QuebraProps) {
   if (raizes.length === 0) return null;
 
   // Leva ao extrato filtrado pela categoria, no mesmo período e `kind`: é o caminho
@@ -347,69 +345,64 @@ function Quebra({
   };
 
   return (
-    <section>
-      {titulo && <h2 className="section">{titulo}</h2>}
-      <div className="table-scroll">
-        <table className="table breakdown">
-          <tbody>
-            {raizes.map((raiz) => {
-              const fatia = total === null ? null : proporcao(raiz.total, total);
-              // Uma folha só, com o nome da própria raiz: repetir a linha embaixo
-              // seria ruído.
-              const soARaiz =
-                raiz.children.length === 1 && raiz.children[0].label === raiz.label;
-              return [
-                <tr key={raiz.root_id ?? raiz.label} className="root">
-                  <td>
-                    {soARaiz && raiz.children[0].category_id ? (
-                      <Link href={extratoHref(raiz.children[0].category_id)}>{raiz.label}</Link>
-                    ) : (
-                      raiz.label
-                    )}
-                    {raiz.undecided_count > 0 && (
-                      <span className="badge">{raiz.undecided_count} sem decisão</span>
-                    )}
-                  </td>
-                  <td className="bar-cell">
-                    {fatia !== null && (
-                      <div className="bar-track" title={PERCENT.format(fatia)}>
-                        <div
-                          className={"bar " + (kind === "INCOME" ? "bar-income" : "bar-expense")}
-                          style={{ width: `${fatia * 100}%` }}
-                        />
-                      </div>
-                    )}
-                  </td>
-                  <td className="num muted">{fatia !== null ? PERCENT.format(fatia) : ""}</td>
-                  <td className={"num " + classeDoValor(raiz.total)}>
-                    {formatMoney(raiz.total)}
-                  </td>
-                </tr>,
-                ...(soARaiz
-                  ? []
-                  : raiz.children.map((filha) => (
-                      <tr key={`${raiz.root_id ?? raiz.label}:${filha.category_id}`} className="child">
-                        <td>
-                          {filha.category_id ? (
-                            <Link href={extratoHref(filha.category_id)}>{filha.name}</Link>
-                          ) : (
-                            filha.name
-                          )}
-                          <span className="muted"> · {filha.count}</span>
-                        </td>
-                        {/* `bar-cell` mesmo vazia: some junto com a da raiz no
-                            celular, senão a linha filha fica com uma coluna a mais. */}
-                        <td className="bar-cell" />
-                        <td />
-                        <td className="num muted">{formatMoney(filha.total)}</td>
-                      </tr>
-                    ))),
-              ];
-            })}
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <div className="table-scroll">
+      <table className="table breakdown">
+        <tbody>
+          {raizes.map((raiz) => {
+            const fatia = total === null ? null : proporcao(raiz.total, total);
+            // Uma folha só, com o nome da própria raiz: repetir a linha embaixo
+            // seria ruído.
+            const soARaiz =
+              raiz.children.length === 1 && raiz.children[0].label === raiz.label;
+            return [
+              <tr key={raiz.root_id ?? raiz.label} className="root">
+                <td>
+                  {soARaiz && raiz.children[0].category_id ? (
+                    <Link href={extratoHref(raiz.children[0].category_id)}>{raiz.label}</Link>
+                  ) : (
+                    raiz.label
+                  )}
+                  {raiz.undecided_count > 0 && (
+                    <span className="badge">{raiz.undecided_count} sem decisão</span>
+                  )}
+                </td>
+                <td className="bar-cell">
+                  {fatia !== null && (
+                    <div className="bar-track" title={PERCENT.format(fatia)}>
+                      <div
+                        className={"bar " + (kind === "INCOME" ? "bar-income" : "bar-expense")}
+                        style={{ width: `${fatia * 100}%` }}
+                      />
+                    </div>
+                  )}
+                </td>
+                <td className="num muted">{fatia !== null ? PERCENT.format(fatia) : ""}</td>
+                <td className={"num " + amountClass(raiz.total)}>{formatMoney(raiz.total)}</td>
+              </tr>,
+              ...(soARaiz
+                ? []
+                : raiz.children.map((filha) => (
+                    <tr key={`${raiz.root_id ?? raiz.label}:${filha.category_id}`} className="child">
+                      <td>
+                        {filha.category_id ? (
+                          <Link href={extratoHref(filha.category_id)}>{filha.name}</Link>
+                        ) : (
+                          filha.name
+                        )}
+                        <span className="muted"> · {filha.count}</span>
+                      </td>
+                      {/* `bar-cell` mesmo vazia: some junto com a da raiz no
+                          celular, senão a linha filha fica com uma coluna a mais. */}
+                      <td className="bar-cell" />
+                      <td />
+                      <td className="num">{formatMoney(filha.total)}</td>
+                    </tr>
+                  ))),
+            ];
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -425,16 +418,16 @@ function SemLancamentos({
   const mesDoUltimo = latest?.slice(0, 7);
   return (
     <div className="card">
-      <p>Nenhum lançamento em {nomeDoMes(mes)}.</p>
+      <p style={{ marginTop: 0 }}>Nenhum lançamento em {nomeDoMes(mes)}.</p>
       {latest && mesDoUltimo && mesDoUltimo !== mes ? (
-        <p className="muted">
+        <p className="muted" style={{ marginBottom: 0 }}>
           O mais recente é de {formatDate(latest)} —{" "}
           <Link href={painelHref(mesDoUltimo, accountId)}>ver {nomeDoMes(mesDoUltimo)}</Link>.
           A coleta é da Pluggy, a cada ~24h; o que ela ainda não trouxe não está aqui.
         </p>
       ) : (
         !latest && (
-          <p className="muted">
+          <p className="muted" style={{ marginBottom: 0 }}>
             Nada sincronizado ainda. Cadastre uma conexão em{" "}
             <Link href="/conexoes">Conexões</Link>.
           </p>

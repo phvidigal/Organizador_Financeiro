@@ -7,19 +7,23 @@
 //
 // A edição por linha existe porque a fila de `/revisao` **não** pega tudo: um erro
 // do LLM com confiança 0,95 e concordância com a Pluggy passa direto e nunca é
-// perguntado. Sem um caminho de correção aqui, ele ficaria sem conserto.
+// perguntado. Sem um caminho de correção aqui, ele ficaria sem conserto. O editor
+// fica fechado até alguém pedir (`RowEditor`) — o extrato é, quase sempre, leitura.
 //
 // **Transferência entre contas próprias fica oculta por padrão** — o dinheiro não
 // saiu de casa, e na leitura do dia a dia é ruído. Um chip a traz de volta, porque
 // o extrato também serve para conferir o que o sync gravou.
 
+import type { Metadata } from "next";
 import Link from "next/link";
 
-import { CategoryPicker } from "@/components/category-picker";
-import { Nav } from "@/components/nav";
+import { BackendDown, PageHead } from "@/components/page-head";
+import { EditableRow } from "@/components/row-editor";
 import {
   type Account,
   accountLabel,
+  amountClass,
+  BROWSER_API,
   type Category,
   formatDate,
   formatMoney,
@@ -28,20 +32,14 @@ import {
   type Page,
   RULE_APPLIED_PARAM,
   serverFetch,
+  SOURCE_LABEL,
   type Transaction,
 } from "@/lib/api";
+import { capitalizar, deslocar, mesCorrente, nomeDoDia, nomeDoMes, periodo } from "@/lib/periodo";
 
-export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Transações" };
 
 const PAGE_SIZE = 100;
-
-const SOURCE_LABEL: Record<string, string> = {
-  PLUGGY: "Pluggy",
-  RULE: "regra",
-  EMBEDDING: "embedding",
-  LLM: "LLM",
-  MANUAL: "você",
-};
 
 // Filtros que atravessam a paginação e a troca de conta. Período e `kind` chegam
 // do painel, que abre o extrato de uma categoria no mesmo recorte do total que a
@@ -52,10 +50,22 @@ const FILTROS = [
   "date_from",
   "date_to",
   "kind",
+  "categorization_status",
   "q",
   "proprias",
 ] as const;
 type Filtros = Partial<Record<(typeof FILTROS)[number], string>>;
+
+// O que vai para a API, na mesma grafia.
+const DA_API = [
+  "account_id",
+  "category_id",
+  "date_from",
+  "date_to",
+  "kind",
+  "categorization_status",
+  "q",
+] as const;
 
 function href(filtros: Filtros, mudancas: Filtros = {}, offset = 0) {
   const q = new URLSearchParams();
@@ -66,6 +76,20 @@ function href(filtros: Filtros, mudancas: Filtros = {}, offset = 0) {
   const query = q.toString();
   return query ? `/transacoes?${query}` : "/transacoes";
 }
+
+const NATUREZAS: { valor: Kind | ""; rotulo: string }[] = [
+  { valor: "", rotulo: "todas" },
+  { valor: "EXPENSE", rotulo: "saídas" },
+  { valor: "INCOME", rotulo: "entradas" },
+  { valor: "TRANSFER", rotulo: "transferências" },
+];
+
+const SITUACOES = [
+  { valor: "", rotulo: "qualquer situação" },
+  { valor: "NEEDS_REVIEW", rotulo: "na revisão" },
+  { valor: "PENDING", rotulo: "na fila do LLM" },
+  { valor: "FAILED", rotulo: "com falha" },
+];
 
 export default async function TransacoesPage({
   searchParams,
@@ -83,11 +107,14 @@ export default async function TransacoesPage({
   // para onde o link do painel leva.
   const ocultarProprias = filtros.proprias !== "mostrar" && !filtros.category_id;
 
-  const query = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
-  for (const chave of ["account_id", "category_id", "date_from", "date_to", "kind", "q"] as const) {
-    if (filtros[chave]) query.set(chave, filtros[chave]);
+  const recorte = new URLSearchParams();
+  for (const chave of DA_API) {
+    if (filtros[chave]) recorte.set(chave, filtros[chave]);
   }
-  if (ocultarProprias) query.set("hide_own_transfers", "true");
+  if (ocultarProprias) recorte.set("hide_own_transfers", "true");
+  const query = new URLSearchParams(recorte);
+  query.set("limit", String(PAGE_SIZE));
+  query.set("offset", String(offset));
 
   const [page, accounts, categories] = await Promise.all([
     serverFetch<Page<Transaction>>(`/transactions?${query}`),
@@ -95,88 +122,135 @@ export default async function TransacoesPage({
     serverFetch<Category[]>("/categories"),
   ]);
 
-  if (!page.ok) {
-    return (
-      <main>
-        <Nav />
-        <h1>Transações</h1>
-        <p className="status-fail">Backend inacessível — {page.error}</p>
-      </main>
-    );
-  }
+  if (!page.ok) return <BackendDown title="Transações" error={page.error} />;
 
   const contas = new Map(accounts.ok ? accounts.data.map((a) => [a.id, a]) : []);
   const porId = new Map(categories.ok ? categories.data.map((c) => [c.id, c]) : []);
 
   const { items, total } = page.data;
   const fim = Math.min(offset + PAGE_SIZE, total);
-  const temRecorte = Boolean(
-    filtros.category_id || filtros.date_from || filtros.date_to || filtros.kind || filtros.q,
-  );
+  const temRecorte = FILTROS.some((chave) => chave !== "proprias" && filtros[chave]);
   const regraAplicada = params[RULE_APPLIED_PARAM];
 
+  // Atalhos de período: o mês corrente e o anterior. Um recorte que veio do painel
+  // (outro mês) aparece como chip próprio, ativo.
+  const esteMes = periodo(mesCorrente());
+  const mesPassado = periodo(deslocar(esteMes.mes, -1));
+  const periodos = [esteMes, mesPassado];
+  const periodoAtivo = periodos.find(
+    (p) => p.from === filtros.date_from && p.to === filtros.date_to,
+  );
+  const outroPeriodo = (filtros.date_from || filtros.date_to) && !periodoAtivo;
+
   return (
-    <main className="wide">
-      <Nav />
-      <h1>Transações</h1>
-      <p className="subtitle">
-        {total} lançamentos {temRecorte ? "neste recorte" : "sincronizados"} · exibindo{" "}
-        {total === 0 ? 0 : offset + 1}–{fim}
-      </p>
+    <main>
+      <PageHead
+        title="Transações"
+        subtitle={
+          total === 0
+            ? "Nenhum lançamento neste recorte"
+            : `${total} lançamento(s)${temRecorte ? " neste recorte" : ""} · exibindo ${offset + 1}–${fim}`
+        }
+      >
+        {/* Link para o backend, não fetch: o navegador baixa o arquivo direto, com o
+            nome que a API deu. Mesmo recorte da tela, sem paginação. */}
+        <a className="button" href={`${BROWSER_API}/transactions/export.csv?${recorte}`} download>
+          Exportar CSV
+        </a>
+      </PageHead>
 
       {regraAplicada !== undefined && (
         <p className="notice">
-          Regra criada: {regraAplicada} outro(s) lançamento(s) com o mesmo trecho mudaram
-          junto. Ela vale também para os próximos — veja em <Link href="/regras">Regras</Link>.
+          <span className="notice-icon" aria-hidden="true">
+            ✓
+          </span>
+          <span>
+            Regra criada: {regraAplicada} outro(s) lançamento(s) com o mesmo trecho mudaram
+            junto. Ela vale também para os próximos — veja em <Link href="/regras">Regras</Link>.
+          </span>
         </p>
       )}
 
-      {/* GET puro: a busca vira parte da URL, como os outros filtros, e funciona sem
-          JavaScript. Os demais filtros atravessam por campos ocultos. */}
-      <form className="search" method="get" action="/transacoes">
-        {FILTROS.filter((chave) => chave !== "q").map(
-          (chave) =>
-            filtros[chave] && (
-              <input key={chave} type="hidden" name={chave} value={filtros[chave]} />
-            ),
-        )}
-        <input
-          type="search"
-          name="q"
-          defaultValue={filtros.q ?? ""}
-          placeholder="buscar na descrição"
-          aria-label="Buscar na descrição"
-          maxLength={100}
-        />
-        <button type="submit">Buscar</button>
-      </form>
-
-      {temRecorte && (
-        <p className="row muted">
-          {filtros.category_id && (
-            <span>{porId.get(filtros.category_id)?.label ?? "categoria inativa"}</span>
+      <div className="filters">
+        {/* GET puro: a busca vira parte da URL, como os outros filtros, e funciona sem
+            JavaScript. Os demais filtros atravessam por campos ocultos. */}
+        <form className="search" method="get" action="/transacoes" role="search">
+          {FILTROS.filter((chave) => chave !== "q").map(
+            (chave) =>
+              filtros[chave] && (
+                <input key={chave} type="hidden" name={chave} value={filtros[chave]} />
+              ),
           )}
-          {filtros.date_from && filtros.date_to && (
-            <span>
-              {formatDate(filtros.date_from)} a {formatDate(filtros.date_to)}
+          <input
+            type="search"
+            name="q"
+            defaultValue={filtros.q ?? ""}
+            placeholder="Buscar na descrição"
+            aria-label="Buscar na descrição"
+            maxLength={100}
+          />
+          <button type="submit">Buscar</button>
+          {temRecorte && (
+            <Link className="button button-ghost" href="/transacoes">
+              Limpar filtros
+            </Link>
+          )}
+        </form>
+
+        <div className="chip-group" aria-label="Período">
+          <Link
+            className={"chip" + (filtros.date_from || filtros.date_to ? "" : " chip-active")}
+            href={href(filtros, { date_from: "", date_to: "" })}
+          >
+            todo o período
+          </Link>
+          {periodos.map((p) => (
+            <Link
+              key={p.mes}
+              className={"chip" + (periodoAtivo === p ? " chip-active" : "")}
+              href={href(filtros, { date_from: p.from, date_to: p.to })}
+            >
+              {capitalizar(nomeDoMes(p.mes))}
+            </Link>
+          ))}
+          {outroPeriodo && (
+            <span className="chip chip-active">
+              {formatDate(filtros.date_from ?? null)} a {formatDate(filtros.date_to ?? null)}
             </span>
           )}
-          {filtros.kind && <span>{KIND_LABEL[filtros.kind as Kind] ?? filtros.kind}</span>}
-          {filtros.q && <span>“{filtros.q}”</span>}
-          <Link className="chip" href="/transacoes">
-            limpar filtros
-          </Link>
-        </p>
-      )}
+        </div>
 
-      <p className="row">
+        <div className="chip-group" aria-label="Natureza e situação">
+          {NATUREZAS.map((n) => (
+            <Link
+              key={n.valor || "todas"}
+              className={"chip" + ((filtros.kind ?? "") === n.valor ? " chip-active" : "")}
+              href={href(filtros, { kind: n.valor })}
+            >
+              {n.rotulo}
+            </Link>
+          ))}
+          <span aria-hidden="true" style={{ width: "0.5rem" }} />
+          {SITUACOES.map((s) => (
+            <Link
+              key={s.valor || "qualquer"}
+              className={
+                "chip" + ((filtros.categorization_status ?? "") === s.valor ? " chip-active" : "")
+              }
+              href={href(filtros, { categorization_status: s.valor })}
+            >
+              {s.rotulo}
+            </Link>
+          ))}
+        </div>
+
         {accounts.ok && accounts.data.length > 0 && (
-          <>
+          <div className="chip-group" aria-label="Conta">
             <Link
               className={"chip" + (filtros.account_id ? "" : " chip-active")}
               href={href(filtros, { account_id: "" })}
             >
-              todas
+              todas as contas
             </Link>
             {accounts.data.map((conta) => (
               <Link
@@ -187,22 +261,29 @@ export default async function TransacoesPage({
                 {accountLabel(conta)}
               </Link>
             ))}
-          </>
+            {!filtros.category_id && (
+              <Link
+                className={"chip" + (ocultarProprias ? "" : " chip-active")}
+                href={href(filtros, { proprias: ocultarProprias ? "mostrar" : "" })}
+              >
+                {ocultarProprias
+                  ? "mostrar transferências entre suas contas"
+                  : "transferências entre suas contas visíveis"}
+              </Link>
+            )}
+          </div>
         )}
-        {!filtros.category_id && (
-          <Link
-            className={"chip" + (ocultarProprias ? "" : " chip-active")}
-            href={href(filtros, { proprias: ocultarProprias ? "mostrar" : "" })}
-          >
-            {ocultarProprias
-              ? "mostrar transferências entre suas contas"
-              : "ocultar transferências entre suas contas"}
-          </Link>
+
+        {filtros.category_id && (
+          <p className="muted" style={{ margin: 0 }}>
+            Categoria: <strong>{porId.get(filtros.category_id)?.label ?? "categoria inativa"}</strong>{" "}
+            · <Link href={href(filtros, { category_id: "" })}>tirar o filtro</Link>
+          </p>
         )}
-      </p>
+      </div>
 
       {items.length === 0 ? (
-        <p className="hint">
+        <div className="card">
           {temRecorte ? (
             "Nada neste recorte."
           ) : (
@@ -211,85 +292,99 @@ export default async function TransacoesPage({
               e sincronize.
             </>
           )}
-        </p>
+        </div>
       ) : (
-        <div className="table-scroll">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Data</th>
-                <th>Descrição</th>
-                <th>Conta</th>
-                <th>Categoria</th>
-                <th>Natureza</th>
-                <th className="num">Valor</th>
-                <th>Corrigir</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((t) => (
-                <tr key={t.id}>
-                  <td className="nowrap">{formatDate(t.date)}</td>
-                  <td>
-                    {t.description_raw}
-                    {/* Sem `posted_at` = ainda não compensou. */}
-                    {t.posted_at === null && <span className="badge">pendente</span>}
-                    {t.counterparty_is_holder && (
-                      <span className="badge" title="O outro lado é você, pelo CPF ou nome">
-                        sua conta
-                      </span>
-                    )}
-                  </td>
-                  <td className="muted nowrap">{accountLabel(contas.get(t.account_id))}</td>
-                  <td>
-                    {t.category_id
-                      ? (porId.get(t.category_id)?.label ?? "categoria inativa")
-                      : "—"}
-                    {t.category_source && (
-                      <span className="badge">
-                        {SOURCE_LABEL[t.category_source] ?? t.category_source}
-                      </span>
-                    )}
-                  </td>
-                  <td className="muted">{KIND_LABEL[t.kind]}</td>
-                  <td
-                    className={
-                      "num " +
-                      (t.amount.startsWith("-") ? "amount-negative" : "amount-positive")
-                    }
-                  >
-                    {formatMoney(t.amount)}
-                  </td>
-                  <td>
-                    {categories.ok && (
-                      <CategoryPicker
-                        transactionId={t.id}
-                        categories={categories.data}
-                        currentCategoryId={t.category_id}
-                        currentKind={t.kind}
-                        suggestedPattern={t.suggested_rule_pattern}
-                      />
-                    )}
-                  </td>
+        <div className="card card-flush">
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Descrição</th>
+                  <th className="hide-mobile">Categoria</th>
+                  <th className="num">Valor</th>
+                  <th>
+                    <span className="sr-only">Corrigir</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {items.flatMap((t, i) => {
+                  const novoDia = i === 0 || items[i - 1].date !== t.date;
+                  const categoria = t.category_id
+                    ? (porId.get(t.category_id)?.label ?? "categoria inativa")
+                    : "sem categoria";
+                  return [
+                    novoDia && (
+                      <tr key={`dia-${t.date}`} className="day">
+                        <td colSpan={4}>{capitalizar(nomeDoDia(t.date))}</td>
+                      </tr>
+                    ),
+                    <EditableRow
+                      key={t.id}
+                      columns={4}
+                      transactionId={t.id}
+                      currentCategoryId={t.category_id}
+                      currentKind={t.kind}
+                      suggestedPattern={t.suggested_rule_pattern}
+                    >
+                      <td className="desc">
+                        {t.description_raw}
+                        {/* Sem `posted_at` = ainda não compensou. */}
+                        {t.posted_at === null && <span className="badge">pendente</span>}
+                        {t.counterparty_is_holder && (
+                          <span className="badge" title="O outro lado é você, pelo CPF ou nome">
+                            sua conta
+                          </span>
+                        )}
+                        <span className="desc-sub">{accountLabel(contas.get(t.account_id), 40)}</span>
+                        {/* No celular a coluna de categoria some; ela vem aqui. */}
+                        <span className="desc-sub mobile-only">
+                          {categoria}
+                          {t.categorization_status === "NEEDS_REVIEW" && " · revisar"}
+                        </span>
+                      </td>
+                      <td className="hide-mobile">
+                        {categoria}
+                        {t.categorization_status === "NEEDS_REVIEW" && (
+                          <span className="badge badge-strong">revisar</span>
+                        )}
+                        <span className="desc-sub">
+                          {KIND_LABEL[t.kind]}
+                          {t.category_source && <> · {SOURCE_LABEL[t.category_source]}</>}
+                          {t.categorization_status === "PENDING" && <> · na fila</>}
+                        </span>
+                      </td>
+                      <td className={"num " + amountClass(t.amount)}>{formatMoney(t.amount)}</td>
+                    </EditableRow>,
+                  ];
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
-      <div className="row">
-        {offset > 0 && (
-          <Link className="chip" href={href(filtros, {}, Math.max(0, offset - PAGE_SIZE))}>
-            ← anteriores
-          </Link>
-        )}
-        {fim < total && (
-          <Link className="chip" href={href(filtros, {}, offset + PAGE_SIZE)}>
-            próximas →
-          </Link>
-        )}
-      </div>
+      {(offset > 0 || fim < total) && (
+        <div className="pager">
+          {offset > 0 ? (
+            <Link className="button" href={href(filtros, {}, Math.max(0, offset - PAGE_SIZE))}>
+              ← Anteriores
+            </Link>
+          ) : (
+            <span />
+          )}
+          <span className="muted">
+            {offset + 1}–{fim} de {total}
+          </span>
+          {fim < total ? (
+            <Link className="button" href={href(filtros, {}, offset + PAGE_SIZE)}>
+              Próximas →
+            </Link>
+          ) : (
+            <span />
+          )}
+        </div>
+      )}
 
       <p className="hint">
         Corrigir aqui grava a mesma resposta que a tela de{" "}

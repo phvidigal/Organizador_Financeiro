@@ -8,46 +8,42 @@
 // nunca muda; a transferência entre contas suas é reconhecida pelo CPF antes de
 // qualquer regra; e só o que nenhuma regra pega vai para o LLM.
 
+import type { Metadata } from "next";
 import Link from "next/link";
 
-import { Nav } from "@/components/nav";
+import { BackendDown, PageHead } from "@/components/page-head";
 import { RuleToggle } from "@/components/rule-toggle";
 import { formatDate, type Rule, serverFetch } from "@/lib/api";
 
-export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Regras" };
 
 export default async function RegrasPage() {
   const rules = await serverFetch<Rule[]>("/rules");
 
-  if (!rules.ok) {
-    return (
-      <main>
-        <Nav />
-        <h1>Regras</h1>
-        <p className="status-fail">Backend inacessível — {rules.error}</p>
-      </main>
-    );
-  }
+  if (!rules.ok) return <BackendDown title="Regras" error={rules.error} />;
 
   const ativas = rules.data.filter((r) => r.is_active).length;
+  const aplicadas = rules.data.reduce((soma, r) => soma + (r.is_active ? r.applied_count : 0), 0);
 
   return (
-    <main className="wide">
-      <Nav />
-      <h1>Regras</h1>
-      <p className="subtitle">
-        {rules.data.length === 0
-          ? "Nenhuma regra ainda."
-          : `${ativas} ativa(s) de ${rules.data.length}`}
-      </p>
+    <main>
+      <PageHead
+        title="Regras"
+        subtitle={
+          rules.data.length === 0
+            ? "Nenhuma regra ainda"
+            : `${ativas} ativa(s) de ${rules.data.length} · ${aplicadas} lançamento(s) decididos por elas`
+        }
+      />
 
       {rules.data.length === 0 ? (
-        <p className="hint">
-          Na <Link href="/revisao">revisão</Link>, marque “sempre assim com [trecho]” ao
-          responder: o próximo lançamento com o mesmo trecho recebe a mesma categoria,
-          sem passar pelo LLM nem voltar para a fila.
-        </p>
+        <div className="card">
+          Na <Link href="/revisao">revisão</Link> ou no <Link href="/transacoes">extrato</Link>,
+          marque “sempre assim com [trecho]” ao responder: o próximo lançamento com o mesmo
+          trecho recebe a mesma categoria, sem passar pelo LLM nem voltar para a fila.
+        </div>
       ) : (
+        <div className="card card-flush">
         <div className="table-scroll">
           <table className="table">
             <thead>
@@ -56,7 +52,9 @@ export default async function RegrasPage() {
                 <th>Categoria</th>
                 <th className="num">Lançamentos</th>
                 <th>Criada</th>
-                <th />
+                <th>
+                  <span className="sr-only">Ação</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -84,6 +82,7 @@ export default async function RegrasPage() {
               ))}
             </tbody>
           </table>
+        </div>
         </div>
       )}
 

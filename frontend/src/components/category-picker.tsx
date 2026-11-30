@@ -39,6 +39,7 @@ export function CategoryPicker({
   // Só a fila de revisão oferece "Confirmar": no extrato a linha já está decidida,
   // e confirmar o que ninguém contestou não é uma resposta.
   offerConfirm = false,
+  onSaved,
 }: {
   transactionId: string;
   categories: Category[];
@@ -46,6 +47,8 @@ export function CategoryPicker({
   currentKind: Kind;
   suggestedPattern?: string | null;
   offerConfirm?: boolean;
+  // Chamado depois de gravar — o extrato fecha o editor da linha.
+  onSaved?: () => void;
 }) {
   const router = useRouter();
   const [categoryId, setCategoryId] = useState(currentCategoryId ?? "");
@@ -102,15 +105,21 @@ export function CategoryPicker({
         return;
       }
       const body = (await res.json()) as CategorizedTransaction;
+      const url = new URL(window.location.href);
       if (body.rule_id) {
         // A navegação já re-renderiza o Server Component, com o aviso.
-        const url = new URL(window.location.href);
         url.searchParams.set(RULE_APPLIED_PARAM, String(body.rule_applied ?? 0));
-        router.replace(`${url.pathname}?${url.searchParams}`);
+        router.replace(`${url.pathname}?${url.searchParams}`, { scroll: false });
+      } else if (url.searchParams.has(RULE_APPLIED_PARAM)) {
+        // O aviso é da regra anterior: deixá-lo na URL o faria valer para esta
+        // resposta também, que não criou regra nenhuma.
+        url.searchParams.delete(RULE_APPLIED_PARAM);
+        router.replace(`${url.pathname}?${url.searchParams}`, { scroll: false });
       } else {
         // Revalida o Server Component pai: na fila, a linha respondida sai da lista.
         router.refresh();
       }
+      onSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -152,6 +161,7 @@ export function CategoryPicker({
       </select>
 
       <button
+        className="button-primary"
         onClick={() => save(categoryId, kind, makeRule && ruleAllowed ? pattern : null)}
         disabled={busy || !categoryId}
       >

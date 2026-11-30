@@ -168,6 +168,7 @@ export type CategorizationStatusRead = {
   tenant_id: string;
   running: boolean;
   queue: QueueCounts;
+  last_outcome: CategorizationOutcome | null;
 };
 
 // --- Dashboard ---------------------------------------------------------------
@@ -228,6 +229,56 @@ export type DashboardSummary = {
   balance_updated_at: string | null;
 };
 
+// Espelha `MonthlySeriesRead`: um item por mês, inclusive os sem lançamento.
+export type MonthTotals = {
+  month: string; // primeiro dia do mês, "2026-08-01"
+  income: Money;
+  expense: Money; // negativa
+  net: Money;
+  undecided_count: number;
+};
+
+export type MonthlySeries = {
+  date_from: string;
+  date_to: string;
+  account_id: string | null;
+  currency_code: string;
+  months: MonthTotals[];
+};
+
+// --- Calibração ----------------------------------------------------------------
+// Espelha `CalibrationRead`: o acerto do LLM por faixa de confiança, medido pelas
+// respostas do titular. Os limites chegam como string, como todo Decimal.
+
+export type CalibrationBucket = {
+  lower: string;
+  upper: string;
+  reviews: number;
+  confirmed: number;
+};
+
+export type Calibration = {
+  threshold: string;
+  reviews: number;
+  confirmed: number;
+  buckets: CalibrationBucket[];
+  without_confidence: CalibrationBucket;
+};
+
+export type CategorizationOutcome = {
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  processed: number;
+  categorized: number;
+  needs_review: number;
+  failed: number;
+  by_rule: number;
+  returned_to_queue: number;
+  error: Record<string, unknown> | null;
+  warnings: string[];
+};
+
 export type Page<T> = {
   items: T[];
   total: number;
@@ -286,6 +337,33 @@ export const KIND_LABEL: Record<Kind, string> = {
   TRANSFER: "transferência",
 };
 
+export const SOURCE_LABEL: Record<CategorySource, string> = {
+  PLUGGY: "Pluggy",
+  RULE: "regra",
+  EMBEDDING: "embedding",
+  LLM: "LLM",
+  MANUAL: "você",
+};
+
+/** Classe do valor por sinal. Despesa fica na tinta normal — o sinal já diz que
+ *  saiu, e uma tela inteira em vermelho não destacaria nada. */
+export function amountClass(value: Money): string {
+  return value.startsWith("-") ? "amount-negative" : "amount-positive";
+}
+
+// Dias até o consentimento do Open Finance expirar. A conexão morre junto, e o
+// aviso tem de vir antes — depois, a coleta simplesmente para.
+export const CONSENT_WARNING_DAYS = 30;
+
+export function daysUntil(value: string, now: Date = new Date()): number {
+  return Math.ceil((new Date(value).getTime() - now.getTime()) / 86_400_000);
+}
+
+// O fuso do titular. O container do Next roda em UTC: sem o fuso explícito, todo
+// horário formatado num Server Component sai três horas adiantado, e o "mês
+// corrente" vira o seguinte nas primeiras horas do dia 1º.
+export const FUSO = "America/Sao_Paulo";
+
 export function formatDate(value: string | null): string {
   if (!value) return "—";
   // Data pura (`2026-08-01`) não pode passar por `new Date()`: o JS a interpreta
@@ -297,5 +375,6 @@ export function formatDate(value: string | null): string {
   return new Date(value).toLocaleString("pt-BR", {
     dateStyle: "short",
     timeStyle: "short",
+    timeZone: FUSO,
   });
 }

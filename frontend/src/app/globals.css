@@ -1,21 +1,59 @@
+/* Organizador Financeiro — estilos.
+
+   Sem Tailwind e sem biblioteca de UI, de propósito: são seis telas de tabela e
+   formulário, e nada disso justifica uma dependência no bundle. Tudo sai de
+   tokens no `:root`, com o modo escuro **selecionado** (passos próprios, não uma
+   inversão) — inclusive as duas cores de série do gráfico, validadas contra a
+   superfície de cada modo. */
+
 :root {
-  color-scheme: light dark;
-  --bg: #ffffff;
-  --fg: #1a1a1a;
-  --muted: #6b7280;
-  --border: #e5e7eb;
-  --ok: #15803d;
-  --fail: #b91c1c;
+  color-scheme: light;
+  --page: #f6f6f3;
+  --surface: #fcfcfb;
+  --surface-2: #f0efec;
+  --ink: #0b0b0b;
+  --ink-2: #52514e;
+  --muted: #6f6d68;
+  --border: #e1e0d9;
+  --border-strong: #c3c2b7;
+  --link: #256abf;
+  --good: #006300;
+  --bad: #c22f2f;
+  --warn-bg: #fff6df;
+  --warn-ink: #6b4a00;
+  --warn-edge: #eda100;
+  --info-edge: #2a78d6;
+  /* Séries do gráfico: receita e despesa. Slots 1 e 2 da paleta categórica,
+     validados (CVD e visão normal) contra `--surface` neste modo. */
+  --series-income: #2a78d6;
+  --series-expense: #eb6834;
+  --focus: #2a78d6;
+  --shadow: 0 1px 2px rgba(11, 11, 11, 0.04), 0 1px 1px rgba(11, 11, 11, 0.03);
+  --radius: 12px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0d0d0d;
-    --fg: #ededed;
-    --muted: #9ca3af;
-    --border: #262626;
-    --ok: #4ade80;
-    --fail: #f87171;
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface: #1a1a19;
+    --surface-2: #242423;
+    --ink: #f0efec;
+    --ink-2: #c3c2b7;
+    --muted: #9a988f;
+    --border: #2c2c2a;
+    --border-strong: #45453f;
+    --link: #6da7ec;
+    --good: #2fbf4a;
+    --bad: #f07070;
+    --warn-bg: #2a2310;
+    --warn-ink: #f3d28a;
+    --warn-edge: #c98500;
+    --info-edge: #3987e5;
+    --series-income: #3987e5;
+    --series-expense: #d95926;
+    --focus: #6da7ec;
+    --shadow: none;
   }
 }
 
@@ -23,92 +61,196 @@
   box-sizing: border-box;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
   margin: 0;
-  padding: 3rem 1.5rem;
-  background: var(--bg);
-  color: var(--fg);
+  background: var(--page);
+  color: var(--ink);
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  line-height: 1.6;
+  font-size: 15px;
+  line-height: 1.55;
 }
 
-main {
-  max-width: 42rem;
-  margin: 0 auto;
+a {
+  color: var(--link);
+  text-underline-offset: 2px;
 }
 
-h1 {
-  font-size: 1.5rem;
-  margin: 0 0 0.25rem;
-}
-
-.subtitle {
-  color: var(--muted);
-  margin: 0 0 2rem;
-}
-
-.card {
-  border: 1px solid var(--border);
-  border-radius: 0.5rem;
-  padding: 1rem 1.25rem;
-  margin-bottom: 1rem;
-}
-
-.card h2 {
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--muted);
-  margin: 0 0 0.5rem;
-}
-
-.status-ok {
-  color: var(--ok);
-  font-weight: 600;
-}
-
-.status-fail {
-  color: var(--fail);
-  font-weight: 600;
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 code {
   font-family: ui-monospace, "Cascadia Code", monospace;
-  font-size: 0.875em;
-  color: var(--muted);
+  font-size: 0.85em;
+  color: var(--ink-2);
 }
 
-.next-steps {
-  color: var(--muted);
-  font-size: 0.9rem;
+/* --- Barra de topo ---------------------------------------------------------- */
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, var(--page) 88%, transparent);
+  backdrop-filter: saturate(1.4) blur(8px);
+  border-bottom: 1px solid var(--border);
 }
 
-/* --- Fase 2: conexões e extrato -------------------------------------------
-   Sem Tailwind e sem biblioteca de UI de propósito: a stack de interface é
-   decisão da Fase 4, e estas telas existem para conferir o sync, não para
-   ficar. As variáveis de cor do topo já dão modo escuro de graça. */
+.topbar-inner {
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 0.6rem 1rem;
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+}
 
-main.wide {
-  max-width: 68rem;
+.brand {
+  font-weight: 650;
+  color: var(--ink);
+  text-decoration: none;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+}
+
+.brand-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  margin-right: 0.45rem;
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--page);
+  font-size: 0.8rem;
+  vertical-align: -0.35rem;
 }
 
 .nav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem 1rem;
-  margin-bottom: 2rem;
-  font-size: 0.9rem;
+  gap: 0.15rem;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .nav a {
-  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.7rem;
+  border-radius: 999px;
+  color: var(--ink-2);
   text-decoration: none;
-  border-bottom: 1px solid transparent;
+  font-size: 0.9rem;
+  white-space: nowrap;
 }
 
 .nav a:hover {
-  color: var(--fg);
-  border-bottom-color: var(--border);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.nav a[aria-current="page"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-weight: 600;
+}
+
+.nav-count {
+  min-width: 1.25rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--page);
+  font-size: 0.7rem;
+  font-weight: 650;
+  line-height: 1.25rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Avisos que valem para qualquer tela (consentimento, conexão em erro). */
+.alerts {
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 1rem 1rem 0;
+}
+
+.alerts .notice {
+  margin-bottom: 0.5rem;
+}
+
+/* --- Página ----------------------------------------------------------------- */
+
+main {
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 1.75rem 1rem 4rem;
+}
+
+main.narrow {
+  max-width: 46rem;
+}
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 1.25rem;
+}
+
+h1 {
+  font-size: 1.6rem;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.subtitle {
+  color: var(--muted);
+  margin: 0.25rem 0 0;
+}
+
+.section-title {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 600;
+  margin: 2rem 0 0.6rem;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 1rem 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.card > h2,
+.card-title {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 600;
+  margin: 0 0 0.5rem;
+}
+
+.card-flush {
+  padding: 0;
+  overflow: hidden;
 }
 
 .stack {
@@ -120,8 +262,166 @@ main.wide {
 .row {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem;
+  gap: 0.5rem;
   align-items: center;
+}
+
+.spread {
+  justify-content: space-between;
+}
+
+.muted,
+.hint {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.hint {
+  margin-top: 1.5rem;
+}
+
+.status-ok {
+  color: var(--good);
+  font-weight: 600;
+}
+
+.status-fail {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+/* Só para leitor de tela: o rótulo existe, sem ocupar espaço na tela. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.amount-positive {
+  color: var(--good);
+}
+
+.amount-negative {
+  color: var(--ink);
+}
+
+.kpi-negative {
+  color: var(--bad);
+}
+
+/* --- Avisos ----------------------------------------------------------------- */
+
+.notice {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--info-edge);
+  border-radius: 8px;
+  padding: 0.6rem 0.85rem;
+  margin: 0 0 1rem;
+  color: var(--ink-2);
+  font-size: 0.9rem;
+}
+
+.notice-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-edge);
+  border-left-color: var(--warn-edge);
+  color: var(--warn-ink);
+}
+
+.notice-warn a {
+  color: inherit;
+  font-weight: 600;
+}
+
+.notice-icon {
+  flex: none;
+  font-weight: 700;
+}
+
+/* --- Controles -------------------------------------------------------------- */
+
+button,
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.3;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled),
+.button:hover {
+  background: var(--surface-2);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.button-primary,
+button.button-primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--page);
+}
+
+.button-primary:hover:not(:disabled) {
+  background: var(--ink-2);
+}
+
+.button-small,
+button.button-small {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.button-ghost,
+button.button-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--link);
+}
+
+input[type="text"],
+input[type="search"],
+input:not([type]),
+select {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.875rem;
+}
+
+select {
+  max-width: 18rem;
 }
 
 .field {
@@ -136,65 +436,65 @@ main.wide {
 }
 
 .field input {
-  padding: 0.5rem 0.6rem;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-  background: var(--bg);
-  color: var(--fg);
   font-family: ui-monospace, "Cascadia Code", monospace;
-  font-size: 0.875rem;
-}
-
-button {
-  padding: 0.5rem 0.9rem;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-  background: var(--bg);
-  color: var(--fg);
-  font: inherit;
-  font-size: 0.9rem;
-  cursor: pointer;
-}
-
-button:hover:not(:disabled) {
-  border-color: var(--muted);
-}
-
-button:disabled {
-  opacity: 0.55;
-  cursor: progress;
-}
-
-.hint,
-.muted {
-  color: var(--muted);
-  font-size: 0.875rem;
 }
 
 .chip {
-  display: inline-block;
-  padding: 0.2rem 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.7rem;
   border: 1px solid var(--border);
   border-radius: 999px;
-  color: var(--muted);
+  background: var(--surface);
+  color: var(--ink-2);
   text-decoration: none;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
 }
 
 .chip:hover {
-  color: var(--fg);
-  border-color: var(--muted);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.chip-active,
+.chip[aria-current="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--page);
+}
+
+.chip-active:hover,
+.chip[aria-current="true"]:hover {
+  color: var(--page);
+}
+
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
 }
 
 .badge {
+  display: inline-block;
   margin-left: 0.4rem;
-  padding: 0.05rem 0.4rem;
+  padding: 0 0.4rem;
   border: 1px solid var(--border);
-  border-radius: 0.25rem;
+  border-radius: 999px;
   color: var(--muted);
-  font-size: 0.7rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.35rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  vertical-align: 0.1rem;
+  white-space: nowrap;
+}
+
+.badge-strong {
+  border-color: var(--ink);
+  color: var(--ink);
 }
 
 .meta {
@@ -213,34 +513,43 @@ button:disabled {
   margin: 0;
 }
 
+/* --- Tabelas ---------------------------------------------------------------- */
+
 /* Tabela larga rola dentro do próprio container; o corpo da página nunca. */
 .table-scroll {
   overflow-x: auto;
-  margin-bottom: 1rem;
 }
 
 .table {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.875rem;
-  margin: 0.75rem 0;
 }
 
 .table th,
 .table td {
   text-align: left;
-  padding: 0.4rem 0.6rem;
+  padding: 0.55rem 0.75rem;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
 
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
 .table th {
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   color: var(--muted);
   font-weight: 600;
   white-space: nowrap;
+  background: var(--surface);
+}
+
+.table tbody tr:hover td {
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
 }
 
 .table .num {
@@ -250,56 +559,64 @@ button:disabled {
   white-space: nowrap;
 }
 
-.nowrap {
-  white-space: nowrap;
+/* Cabeçalho de dia no extrato: agrupa sem repetir a data em cada linha. */
+.table tr.day td {
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding-top: 0.35rem;
+  padding-bottom: 0.35rem;
 }
 
-.amount-negative {
-  color: var(--fail);
+.table tr.day:hover td {
+  background: var(--surface-2);
 }
 
-.amount-positive {
-  color: var(--ok);
+/* `break-word`, e não `anywhere`: este não conta na largura mínima da coluna, e a
+   tabela espremia "IFOOD *MERCADO" em "MERCAD / O". */
+.desc {
+  overflow-wrap: break-word;
 }
 
-/* --- Fase 4: correção de categoria ----------------------------------------
-   Continua sem Tailwind e sem biblioteca de UI: a tela de revisão é uma tabela
-   com dois selects por linha, e nada disso justifica uma dependência no bundle.
-   As variáveis do topo seguem dando modo escuro de graça. */
-
-select {
-  padding: 0.35rem 0.4rem;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-  background: var(--bg);
-  color: var(--fg);
-  font: inherit;
-  font-size: 0.85rem;
-  max-width: 16rem;
+.mobile-only {
+  display: none;
 }
 
-select:hover:not(:disabled) {
-  border-color: var(--muted);
+@media (max-width: 40rem) {
+  .hide-mobile,
+  .brand-name {
+    display: none;
+  }
+
+  .desc-sub.mobile-only {
+    display: block;
+  }
 }
 
-select:disabled {
-  opacity: 0.55;
-  cursor: progress;
+.desc-sub {
+  display: block;
+  color: var(--muted);
+  font-size: 0.8rem;
 }
+
+.pager {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 1rem;
+}
+
+/* --- Correção de categoria -------------------------------------------------- */
 
 .picker {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.4rem;
   align-items: center;
 }
 
-.picker button {
-  padding: 0.35rem 0.6rem;
-  font-size: 0.85rem;
-}
-
-/* O seletor é a coluna mais larga da tabela; sem isto ela espreme a descrição. */
 .picker select[aria-label="Categoria"] {
   min-width: 12rem;
 }
@@ -310,118 +627,214 @@ select:disabled {
   flex-basis: 100%;
   display: flex;
   align-items: center;
-  gap: 0.35rem;
-  color: var(--muted);
-  font-size: 0.8rem;
+  gap: 0.4rem;
+  color: var(--ink-2);
+  font-size: 0.82rem;
 }
 
 .rule-option input[type="text"] {
   flex: 1;
   min-width: 8rem;
-  padding: 0.25rem 0.4rem;
-  border: 1px solid var(--border);
-  border-radius: 0.25rem;
-  background: var(--bg);
-  color: var(--fg);
-  font: inherit;
+  padding: 0.25rem 0.45rem;
 }
 
 .rule-option input:disabled {
   opacity: 0.55;
 }
 
-/* Busca do extrato. */
+/* O editor do extrato fica fechado: 100 linhas com dois selects abertos eram 5 mil
+   `<option>` no DOM para corrigir, quando muito, uma. */
+.table td.row-action {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+
+/* O editor aberto ganha uma linha própria, de largura total, colada à do
+   lançamento: dentro da célula ele alargava a coluna e espremia a tabela. */
+.table tr.row-editing td,
+.table tr.row-editing:hover td,
+.table tr.row-editor-open td,
+.table tr.row-editor-open:hover td {
+  background: var(--surface-2);
+}
+
+.table tr.row-editing td {
+  border-bottom-color: transparent;
+}
+
+.table tr.row-editor-open td {
+  padding-top: 0.25rem;
+  padding-bottom: 0.85rem;
+}
+
+/* --- Filtros do extrato ----------------------------------------------------- */
+
+.filters {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
 .search {
   display: flex;
   gap: 0.5rem;
-  margin: 0.5rem 0 1rem;
+  flex-wrap: wrap;
 }
 
 .search input[type="search"] {
   flex: 1;
-  max-width: 24rem;
-  padding: 0.45rem 0.6rem;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-  background: var(--bg);
-  color: var(--fg);
-  font: inherit;
+  min-width: 12rem;
+  max-width: 26rem;
+}
+
+/* --- Revisão ---------------------------------------------------------------- */
+
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.review-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 24rem);
+  gap: 0.75rem 1.5rem;
+  margin: 0;
+}
+
+.review-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: baseline;
+}
+
+.review-desc {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.review-amount {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* A pergunta da revisão: é o que o titular precisa ler primeiro na linha. */
 .question {
   display: block;
-  color: var(--fg);
+  margin: 0.35rem 0;
+  color: var(--ink);
   font-weight: 600;
-  margin-bottom: 0.25rem;
 }
 
-/* --- Fase 4: painel ---------------------------------------------------------
-   As barras são `div` com largura em porcentagem, e não biblioteca de gráfico:
-   é uma proporção por linha, e a tabela já é o gráfico. */
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  margin-top: 0.35rem;
+}
+
+.facts strong {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+@media (max-width: 52rem) {
+  .review-item {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* --- Painel ----------------------------------------------------------------- */
+
+.month-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.2rem;
+}
+
+.month-nav a {
+  display: inline-grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 999px;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+
+.month-nav a:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
 
 .month {
-  min-width: 10rem;
+  min-width: 10.5rem;
   text-align: center;
-}
-
-.chip-active {
-  color: var(--fg);
-  border-color: var(--muted);
+  font-weight: 600;
 }
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-  gap: 1rem;
-  margin: 1rem 0;
+  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+  gap: 0.85rem;
+  margin: 0 0 1rem;
 }
 
 .cards .card {
   margin-bottom: 0;
 }
 
-.cards .muted {
-  margin: 0.25rem 0 0;
-}
-
 .kpi {
-  font-size: 1.5rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-size: 1.7rem;
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  margin: 0.1rem 0 0.35rem;
 }
 
-.notice {
-  border-left: 3px solid var(--border);
-  padding: 0.25rem 0 0.25rem 0.75rem;
+.kpi-note {
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: 0.82rem;
+  margin: 0;
 }
 
-h2.section {
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--muted);
-  margin: 2rem 0 0;
+.panel-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 1.25rem;
 }
 
-/* Layout fixo para as colunas de "Para onde foi" e "De onde veio" alinharem entre
-   as duas tabelas; as larguras saem da primeira linha. */
+@media (max-width: 60rem) {
+  .panel-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Layout fixo para as colunas da quebra alinharem; as larguras saem da 1ª linha. */
 .breakdown {
   table-layout: fixed;
 }
 
 .breakdown td:nth-child(1) {
-  width: 42%;
+  width: 46%;
 }
 
 .breakdown td:nth-child(3) {
-  width: 10%;
+  width: 3.5rem;
 }
 
 .breakdown td:nth-child(4) {
-  width: 18%;
+  width: 7.5rem;
 }
 
 .breakdown tr.root td {
@@ -429,26 +842,29 @@ h2.section {
 }
 
 .breakdown tr.child td {
-  border-bottom-style: dashed;
+  border-bottom-color: transparent;
+  padding-top: 0.2rem;
+  padding-bottom: 0.2rem;
+  color: var(--ink-2);
 }
 
 .breakdown tr.child td:first-child {
-  padding-left: 1.5rem;
+  padding-left: 1.6rem;
 }
 
 .breakdown a {
   color: inherit;
+  text-decoration-color: var(--border-strong);
 }
 
 .bar-cell {
-  width: 35%;
-  vertical-align: middle;
+  vertical-align: middle !important;
 }
 
 .bar-track {
   height: 0.5rem;
   border-radius: 999px;
-  background: var(--border);
+  background: var(--surface-2);
   overflow: hidden;
 }
 
@@ -458,11 +874,27 @@ h2.section {
 }
 
 .bar-expense {
-  background: var(--fail);
+  background: var(--series-expense);
 }
 
 .bar-income {
-  background: var(--ok);
+  background: var(--series-income);
+}
+
+/* Uma série só (acerto do LLM): tinta neutra, sem cor de receita nem de despesa. */
+.bar-neutral {
+  background: var(--ink-2);
+}
+
+.bar-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.bar-row .bar-track {
+  flex: 1;
+  min-width: 4rem;
 }
 
 /* No celular a barra não cabe ao lado do rótulo: a porcentagem diz o mesmo. */
@@ -482,5 +914,202 @@ h2.section {
 
 details summary {
   cursor: pointer;
-  margin-top: 0.5rem;
+  color: var(--link);
+  font-size: 0.875rem;
+  margin: 0.5rem 0;
+}
+
+/* --- Gráfico de tendência -----------------------------------------------------
+   Colunas em HTML, sem biblioteca: duas séries, seis meses. A dica aparece no
+   hover e no foco do teclado (cada mês é um link para ele mesmo). */
+
+.trend {
+  position: relative;
+  padding: 0.25rem 0 0;
+}
+
+.trend-legend {
+  display: flex;
+  gap: 1rem;
+  font-size: 0.82rem;
+  color: var(--ink-2);
+}
+
+.swatch {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 3px;
+  margin-right: 0.35rem;
+  vertical-align: -0.05rem;
+}
+
+.swatch-income {
+  background: var(--series-income);
+}
+
+.swatch-expense {
+  background: var(--series-expense);
+}
+
+.trend-plot {
+  position: relative;
+  display: grid;
+  grid-template-columns: 3.25rem 1fr;
+  margin-top: 0.75rem;
+}
+
+.trend-axis {
+  position: relative;
+  height: 10rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.trend-axis span {
+  position: absolute;
+  right: 0.5rem;
+  transform: translateY(50%);
+}
+
+.trend-area {
+  position: relative;
+  height: 10rem;
+}
+
+.trend-grid {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--border);
+}
+
+.trend-grid-base {
+  border-top-color: var(--border-strong);
+}
+
+.trend-cols {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.trend-col {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  text-decoration: none;
+  border-radius: 8px;
+}
+
+.trend-col:hover,
+.trend-col:focus-visible {
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+}
+
+.trend-col[aria-current="true"] {
+  background: var(--surface-2);
+}
+
+.trend-bar {
+  width: min(22px, 28%);
+  border-radius: 4px 4px 0 0;
+  min-height: 0;
+}
+
+.trend-bar-income {
+  background: var(--series-income);
+}
+
+.trend-bar-expense {
+  background: var(--series-expense);
+}
+
+.trend-labels {
+  display: flex;
+  margin-left: 3.25rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.trend-labels span {
+  flex: 1;
+  text-align: center;
+  padding-top: 0.35rem;
+}
+
+.trend-labels span[aria-current="true"] {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.trend-tip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: none;
+  min-width: 11rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  color: var(--ink);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.trend-col:hover .trend-tip,
+.trend-col:focus-visible .trend-tip {
+  display: block;
+}
+
+.trend-tip dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 0 0.75rem;
+  margin: 0.25rem 0 0;
+}
+
+.trend-tip dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Esqueleto de carregamento --------------------------------------------- */
+
+.skeleton {
+  border-radius: 8px;
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 0%,
+    color-mix(in srgb, var(--surface-2) 40%, var(--surface)) 50%,
+    var(--surface-2) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.2s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
 }
