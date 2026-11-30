@@ -91,9 +91,13 @@ export function CategorizeButton({
 
   return (
     <span className="row">
-      <button className="button-primary" onClick={start} disabled={running}>
-        {running ? "Categorizando…" : `Categorizar ${pending} na fila`}
-      </button>
+      {/* Fila vazia depois de uma execução: fica só o resumo dela, sem um
+          "Categorizar 0" que dispararia um job à toa. */}
+      {(running || pending > 0) && (
+        <button className="button-primary" onClick={start} disabled={running}>
+          {running ? "Categorizando…" : `Categorizar ${pending} na fila`}
+        </button>
+      )}
       <span role="status">
         {result && <span className="muted">{result}</span>}
         {error && <span className="status-fail">{error}</span>}
