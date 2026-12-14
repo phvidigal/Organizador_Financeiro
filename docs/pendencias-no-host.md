@@ -300,3 +300,20 @@ vier, a taxonomia daqui difere do seed.
    manda "Credit card payment", que vira TRANSFER).
 3. `/diagnostico` mostra só backend e banco.
 
+
+## 8. Next 15.5.29, dependências do Python travadas e CSP
+
+**Quando:** junto com o item 7 — está no mesmo PR. O `up -d --build` de lá já
+cobre: o backend passa a instalar de `backend/requirements-dev.lock`, com hash
+conferido, e o frontend sobe com o Next 15.5.29 e uma Content-Security-Policy.
+
+**Conferir:**
+
+1. `docker compose logs backend | tail` sem erro de `pip` no build. Se o build
+   reclamar de hash, o lock está desatualizado em relação aos `requirements` — é
+   o mesmo que a CI barra; regere com o comando do cabeçalho do lock.
+2. Abrir cada tela com o console do navegador aberto (F12): nenhuma linha
+   `Content Security Policy`/`Refused to …`. O que a CSP bloqueasse ali seria a
+   hidratação — botões que não respondem, editor que não abre.
+3. Na máquina de desenvolvimento, `next dev` também carrega a CSP (com
+   `unsafe-eval`, que o hot reload exige); conferir que ele continua recarregando.

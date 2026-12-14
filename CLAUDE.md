@@ -172,6 +172,12 @@ máquina — e quebrar qualquer uma delas abre o extrato sem erro nenhum:
   `HolderIdentity` tem `repr` que mostra só contagens, para um traceback não levar
   CPF ao log. Não persista o documento "para depurar": o diagnóstico mostra
   contagens (`GET /pluggy/diagnostics` → `titular`, `contraparte`).
+- **CSP com nonce** (`frontend/src/middleware.ts`). Cada request ganha um nonce; o
+  Next o lê do cabeçalho do request e o põe nos scripts que gera, e
+  `'strict-dynamic'` barra o resto — inclusive `onerror=` injetado por uma
+  descrição mal escapada. Depende de **toda tela ser dinâmica** (`layout.tsx`
+  força `dynamic`): página estática sai sem nonce e não hidrata. `style-src` aceita
+  `unsafe-inline` porque as barras usam `style=""`; `script-src`, nunca.
 
 Testes: `tests/test_api_security.py`, `tests/test_config.py`,
 `tests/test_pluggy_mappers.py`, `tests/test_pluggy_sync.py` e
@@ -258,6 +264,13 @@ carrega TypeScript nem código-fonte).
 - **Mock de HTTP é `httpx.MockTransport`**, que já vem no httpx. Não adicione
   `respx` nem `pytest-httpx`: o `AsyncClient` injetável que ele exige é o mesmo
   mecanismo que o teste ponta a ponta do sync usa.
+- **Dependência do Python entra pelo lock.** A imagem instala
+  `backend/requirements-dev.lock` com `--require-hashes`; os `requirements*.txt`
+  são só a entrada da resolução. Mexeu num deles? Regere o lock com o comando do
+  cabeçalho dele (atualizando a data do `--exclude-newer`), senão a CI falha.
+- **CI** (`.github/workflows/ci.yml`): ruff, lock em dia, `alembic upgrade head`
+  + `alembic check`, pytest contra Postgres 16 com o `app_user` de verdade,
+  typecheck e `next build`. Actions fixadas por SHA de commit.
 
 ---
 

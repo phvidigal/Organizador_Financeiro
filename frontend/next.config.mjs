@@ -11,10 +11,8 @@ const nextConfig = {
     if (dev) config.watchOptions = { poll: 1000, aggregateTimeout: 300 };
     return config;
   },
-  // Sem CSP por ora: a hidratação do App Router usa scripts inline, e uma CSP que
-  // os aceite sem nonce não protege de nada que importe aqui. Com o build de
-  // produção, uma CSP com nonce no `middleware.ts` passou a ser possível — está nas
-  // melhorias em aberto.
+  // A CSP não está aqui: ela leva um nonce novo a cada request, e por isso é
+  // montada no `middleware.ts`.
   async headers() {
     return [
       {
