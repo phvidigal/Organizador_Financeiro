@@ -30,6 +30,7 @@ PLUGGY_VARS = (
     "AUTH_SECRET_KEY",
     "SESSION_COOKIE_SECURE",
     "SYNC_INTERVAL_HOURS",
+    "DATABASE_TRANSACTION_POOLER",
 )
 
 # Um hash só para o módulo: cada um custa dezenas de ms de scrypt.
@@ -188,3 +189,21 @@ def test_boot_error_does_not_echo_the_environment(env) -> None:
     assert "HTTPS" in message
     assert LOGIN["AUTH_SECRET_KEY"][:8] not in message
     assert "input_value" not in message
+
+
+def test_transaction_pooler_disables_statement_caches() -> None:
+    """Pooler em modo transação: nenhum cache, e nome único por statement."""
+    from app.core.db import connect_args
+
+    assert connect_args(False) == {}
+
+    args = connect_args(True)
+    assert args["statement_cache_size"] == 0
+    assert args["prepared_statement_cache_size"] == 0
+    name = args["prepared_statement_name_func"]
+    assert name() != name()
+
+
+def test_transaction_pooler_is_off_unless_asked(env) -> None:
+    assert env().database_transaction_pooler is False
+    assert env(DATABASE_TRANSACTION_POOLER="true").database_transaction_pooler is True

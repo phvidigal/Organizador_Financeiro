@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     database_url: PostgresDsn
     # Conexão das migrations: role owner, que ignora RLS e pode criar tabelas.
     alembic_database_url: PostgresDsn | None = None
+    # Pooler em modo transação (o Supavisor do Supabase na porta 6543, ou um
+    # PgBouncer): cada transação pode cair numa conexão diferente do Postgres, e
+    # um prepared statement criado numa não existe na outra. Com isto ligado, o
+    # asyncpg não guarda statements entre transações (`app/core/db.py`). O
+    # `SET LOCAL app.tenant_id` vale por transação, e por isso continua correto.
+    # No modo sessão (porta 5432), deixe desligado.
+    database_transaction_pooler: bool = False
 
     test_database_url: PostgresDsn | None = None
     test_app_database_url: PostgresDsn | None = None

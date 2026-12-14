@@ -343,3 +343,19 @@ O que muda por baixo:
    Para desligar, apague as duas e recrie de novo.
 
 Hospedar fora do PC é outro roteiro, sem pressa: [`docs/deploy.md`](deploy.md).
+
+## 10. Banco no Supabase (etapas 1 e 2)
+
+**Quando:** só se for migrar o banco para o Supabase. Sem pressa, e sem efeito em
+quem não for: a migration `0009` roda no Postgres do PC também, e só cria a coluna
+`users.auth_user_id`, os roles `anon` e `authenticated` (sem login) e as
+permissões que eles **não** têm.
+
+```bash
+docker compose up -d --build backend
+docker compose exec backend alembic upgrade head
+docker compose exec backend pytest -q
+```
+
+O roteiro da migração — projeto novo, `app_user`, URLs do pooler, importar os
+dados, login com MFA — está em [`docs/supabase.md`](supabase.md), na ordem.

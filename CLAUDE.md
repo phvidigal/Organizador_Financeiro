@@ -102,6 +102,17 @@ Criou tabela nova com `tenant_id`? Precisa de `ENABLE ROW LEVEL SECURITY` + poli
 na migration **e** do nome em `TENANT_SCOPED_TABLES` (`app/models/__init__.py`),
 senão ela escapa do teste de isolamento.
 
+**O navegador no Supabase é um segundo caminho** (migration `0009`,
+[`docs/supabase.md`](docs/supabase.md)): roles `anon` (nada) e `authenticated`
+(só `SELECT` em cinco tabelas, e só o tenant de `users.auth_user_id = auth.uid()`,
+via `app_private.current_tenant_id()`). Toda tabela com `tenant_id` tem a policy
+**restritiva** `browser_tenant_guard` para esses dois roles; tabela nova precisa
+dela também, e o `GRANT` a `authenticated` é decisão de segurança — a lista está
+travada em `tests/test_browser_access.py`. Escrita pelo navegador, quando vier, é
+por função no banco que repete a invariante 1b, nunca `GRANT UPDATE`. Fora do
+Supabase a migration cria uma imitação dos roles e de `auth.uid()`, para o teste
+rodar de verdade.
+
 ### 3. Dinheiro é `NUMERIC(18,2)`, nunca float
 
 Sinal normalizado na ingestão: negativo = saída, sempre. A resposta da origem
@@ -266,6 +277,10 @@ carrega TypeScript nem código-fonte).
 - **Hospedado é uma terceira sobreposição**, `docker-compose.hosting.yml` (Caddy
   com HTTPS, backend sem `--reload`, `restart: unless-stopped`), ligada por
   `COMPOSE_FILE` no `.env` do servidor. Ver `docs/deploy.md`.
+- **Banco no Supabase é outra sobreposição**, `docker-compose.supabase.yml`:
+  o backend do PC passa a usar `SUPABASE_DATABASE_URL` e
+  `SUPABASE_ALEMBIC_DATABASE_URL`; o Postgres local continua de pé e as variáveis
+  `TEST_*` apontam para ele. Ver `docs/supabase.md`.
 - **`oracle-a1.yml` tenta criar a VM Arm grátis da Oracle** em agendamento
   (`infra/oracle/launch_a1.py`, lock próprio com hash). Só roda com a variável
   `OCI_LAUNCH_ENABLED=true` e se desliga ao conseguir. O log é público: o script
@@ -292,6 +307,11 @@ carrega TypeScript nem código-fonte).
   string numa coluna `date` levanta `AttributeError: 'str' object has no
   attribute 'toordinal'` — o psycopg aceitaria, o asyncpg não. Data literal
   *dentro* da string SQL funciona; como parâmetro, não.
+- **Pooler em modo transação** (Supavisor na 6543, PgBouncer): ligue
+  `DATABASE_TRANSACTION_POOLER=true`, senão o asyncpg reusa prepared statements
+  entre conexões e quebra (`app/core/db.connect_args`). O `SET LOCAL` do tenant
+  continua valendo. `tests/test_transaction_pooler.py` só roda com
+  `TEST_TRANSACTION_POOLER=true` e a URL de teste atrás de um pooler.
 - **Coleta agendada** (`app/services/sync_schedule.py`), com
   `SYNC_INTERVAL_HOURS` > 0: uma task no lifespan que reserva as conexões vencidas
   em `last_synced_at` (`FOR UPDATE SKIP LOCKED`, como o botão) e chama o mesmo
