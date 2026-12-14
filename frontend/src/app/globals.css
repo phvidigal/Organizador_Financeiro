@@ -407,8 +407,16 @@ button.button-ghost {
   color: var(--link);
 }
 
+/* "Sair", no fim da barra. A navegação rola de lado no celular; o botão não. */
+.nav-logout {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 0.8rem;
+}
+
 input[type="text"],
 input[type="search"],
+input[type="password"],
 input:not([type]),
 select {
   padding: 0.45rem 0.6rem;
@@ -879,22 +887,6 @@ select {
 
 .bar-income {
   background: var(--series-income);
-}
-
-/* Uma série só (acerto do LLM): tinta neutra, sem cor de receita nem de despesa. */
-.bar-neutral {
-  background: var(--ink-2);
-}
-
-.bar-row {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.bar-row .bar-track {
-  flex: 1;
-  min-width: 4rem;
 }
 
 /* No celular a barra não cabe ao lado do rótulo: a porcentagem diz o mesmo. */

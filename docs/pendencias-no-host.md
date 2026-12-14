@@ -1,8 +1,8 @@
 # Pendências na máquina do app
 
 O código é escrito numa máquina de desenvolvimento, com dados sintéticos, que não
-alcança a máquina onde o app de fato roda — Docker Desktop, o Ollama na GPU e o
-banco com o extrato real. Tudo o que só pode ser executado **lá** entra aqui, em
+alcança a máquina onde o app de fato roda — Docker Desktop e o banco com o extrato
+real. Tudo o que só pode ser executado **lá** entra aqui, em
 ordem, com o motivo.
 
 Item novo vai no fim. Feito, sai da lista (o histórico fica no git).
@@ -113,9 +113,8 @@ Toda linha `LISTENING` da 3000 e da 8000 tem de mostrar `127.0.0.1`. A 5432 não
 deve aparecer: o banco não é mais publicado no host — se aparecer, é outro
 programa do Windows (um Postgres instalado à parte, por exemplo). Se a do `11434` (Ollama)
 mostrar `0.0.0.0`, ele está aberto para a rede: é configuração do Ollama no
-Windows (`OLLAMA_HOST`), fora deste repositório, e o container o alcança por
-`host.docker.internal` mesmo sem isso — confirme com `GET /health/ollama` depois
-de fechar.
+Windows (`OLLAMA_HOST`), fora deste repositório. Desde o item 7 o app não usa mais
+o Ollama — dá para simplesmente desinstalá-lo.
 
 **Recomendado — trocar as senhas do banco.** O banco já não tem porta no host,
 mas o `postgres` é superusuário e a senha padrão é a do exemplo. O volume já
@@ -246,12 +245,117 @@ docker compose exec backend alembic upgrade head
    diferença é bug.
 3. **Extrato → "Exportar CSV".** Baixa `transacoes-AAAA-MM-DD.csv`. Abrir no Excel:
    colunas separadas, acentos certos, valores como número (vírgula decimal).
-4. **Revisão → "Quanto o LLM acerta"**, no fim da página. Anotar o acerto das
-   faixas 0,70–0,90 e 0,90–1,00 e quantas respostas cada uma tem — é o dado para
-   decidir se `LOW_CONFIDENCE = 0.70` sobe. Com menos de 20 por faixa, ainda é
-   cedo.
-5. **Revisão → "Categorizar N na fila"** aparece quando há linha `PENDING`. Com o
-   Ollama ligado, ele processa e a tela se atualiza sozinha ao fim.
+4. ~~Revisão → "Quanto o LLM acerta"~~ — saiu com o item 7 (o LLM foi removido).
+5. **Revisão → "Categorizar N na fila"** aparece quando há linha `PENDING`. Ele
+   processa e a tela se atualiza sozinha ao fim.
 6. Se o consentimento de alguma conexão vence em menos de 30 dias, o aviso aparece
    no topo de todas as telas.
 7. O `netstat` do item 4 continua valendo: a 3000 só em `127.0.0.1`.
+
+## 7. Categorização pela Pluggy no lugar do LLM
+
+**Quando:** depois do merge do PR que remove o Ollama. Cobre os itens 1 a 6 se
+algum ainda não foi feito. **Sem migration nova.**
+
+```bash
+git checkout master && git pull
+docker compose up -d --build
+docker compose exec backend alembic upgrade head
+```
+
+O que muda no uso:
+
+- **O Ollama não é mais necessário.** O app não chama nada fora da Pluggy. Onde os
+  itens 5 e 6 falam em Ollama, calibração ou `LOW_CONFIDENCE`, isso deixou de
+  existir. O Ollama pode ser desinstalado.
+- **A categoria passa a ser a da Pluggy**, traduzida pelo de/para. O que ela não
+  sabe responder vai para `/revisao` com uma pergunta: categoria sem tradução, Pix
+  (de quem veio? com o que foi gasto?) e conta própria sem evidência. **A fila deve
+  crescer no começo** e encolher conforme você marca "sempre assim com [trecho]".
+- **O histórico do LLM fica como está.** As linhas que ele já decidiu continuam
+  valendo. Opcional, se quiser tudo pela Pluggy:
+
+  ```bash
+  curl -s -X POST "http://localhost:8000/categorization/reset?source=LLM"
+  curl -s -X POST "http://localhost:8000/categorization/run"
+  ```
+
+  Não toca no que você corrigiu à mão (`MANUAL`) nem nas regras.
+
+**Fechar o de/para** — é a parte que só o dado real responde:
+
+```bash
+curl -s -X POST "http://localhost:8000/categories/pluggy-map"
+```
+
+A resposta lista em `unmatched_pluggy` as categorias da Pluggy que ainda não têm
+tradução — transação nelas vai para a revisão. **Mande essa lista de volta** para a
+próxima sessão completar `PLUGGY_TO_LOCAL`. `conflicts` deve vir vazio; se não
+vier, a taxonomia daqui difere do seed.
+
+**Conferir:**
+
+1. `/revisao` mostra a pergunta de cada linha e o "Pluggy: …" cru ao lado.
+2. `/painel` de agosto: o pagamento de fatura continua fora dos gastos (a Pluggy
+   manda "Credit card payment", que vira TRANSFER).
+3. `/diagnostico` mostra só backend e banco.
+
+
+## 8. Next 15.5.29, dependências do Python travadas e CSP
+
+**Quando:** junto com o item 7 — está no mesmo PR. O `up -d --build` de lá já
+cobre: o backend passa a instalar de `backend/requirements-dev.lock`, com hash
+conferido, e o frontend sobe com o Next 15.5.29 e uma Content-Security-Policy.
+
+**Conferir:**
+
+1. `docker compose logs backend | tail` sem erro de `pip` no build. Se o build
+   reclamar de hash, o lock está desatualizado em relação aos `requirements` — é
+   o mesmo que a CI barra; regere com o comando do cabeçalho do lock.
+2. Abrir cada tela com o console do navegador aberto (F12): nenhuma linha
+   `Content Security Policy`/`Refused to …`. O que a CSP bloqueasse ali seria a
+   hidratação — botões que não respondem, editor que não abre.
+3. Na máquina de desenvolvimento, `next dev` também carrega a CSP (com
+   `unsafe-eval`, que o hot reload exige); conferir que ele continua recarregando.
+
+## 9. Login, proxy `/api` e coleta agendada
+
+**Quando:** junto com os itens 7 e 8 — mesmo PR. O `up -d --build` de lá cobre.
+**Sem migration nova.** Nada muda no uso em casa: o login vem **desligado**.
+
+O que muda por baixo:
+
+- **O navegador não fala mais com `localhost:8000`.** As telas chamam `/api/...`
+  no próprio `localhost:3000`, e o Next repassa ao backend. A porta 8000 continua
+  aberta em `127.0.0.1` para `curl` e `/docs`. `NEXT_PUBLIC_API_URL` saiu: se
+  estiver no `.env`, pode apagar (é ignorada).
+- **`/login`** existe, mas com o login desligado só diz isso.
+
+**Conferir:**
+
+1. Abrir <http://localhost:3000>, corrigir uma categoria em `/revisao` e
+   disparar um sync em `/conexoes`: é o caminho novo (`/api`) gravando.
+2. Exportar o CSV em `/transacoes` — também passa pelo `/api` agora.
+3. Opcional, para ver o login funcionando em casa antes de hospedar: gere o hash
+   (`docker compose exec backend python -m app.scripts.hash_password`), ponha
+   `AUTH_PASSWORD_HASH` e `AUTH_SECRET_KEY` no `.env`,
+   `docker compose up -d --force-recreate backend`, e o app passa a pedir senha.
+   Para desligar, apague as duas e recrie de novo.
+
+Hospedar fora do PC é outro roteiro, sem pressa: [`docs/deploy.md`](deploy.md).
+
+## 10. Banco no Supabase (etapas 1 e 2)
+
+**Quando:** só se for migrar o banco para o Supabase. Sem pressa, e sem efeito em
+quem não for: a migration `0009` roda no Postgres do PC também, e só cria a coluna
+`users.auth_user_id`, os roles `anon` e `authenticated` (sem login) e as
+permissões que eles **não** têm.
+
+```bash
+docker compose up -d --build backend
+docker compose exec backend alembic upgrade head
+docker compose exec backend pytest -q
+```
+
+O roteiro da migração — projeto novo, `app_user`, URLs do pooler, importar os
+dados, login com MFA — está em [`docs/supabase.md`](supabase.md), na ordem.

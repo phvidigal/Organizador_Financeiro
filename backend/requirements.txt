@@ -2,6 +2,13 @@
 # Ficam aqui e não em pyproject.toml porque a app não é instalada como pacote:
 # o código vem do bind mount em /app. Instalar via `pip install .` criaria uma
 # segunda cópia em site-packages e o --reload passaria a editar o arquivo errado.
+#
+# Este arquivo e o `requirements-dev.txt` são a **entrada**; quem a imagem e o CI
+# instalam é o `requirements-dev.lock`, com toda dependência transitiva fixada e
+# com hash. Mudou uma linha aqui? Regere o lock com o comando do cabeçalho dele,
+# trocando a data de `--exclude-newer` pela de hoje menos duas semanas (pacote
+# publicado há menos tempo que isso fica de fora, por precaução). O CI falha se o
+# lock não corresponder a estes arquivos.
 
 fastapi==0.143.0
 # Fixada à parte, e não deixada para o FastAPI resolver: as versões que ele puxava

@@ -1,16 +1,14 @@
 // Cliente da API e tipos espelhando os schemas do backend.
 //
-// Duas URLs, de propósito:
+// Dois caminhos até o backend, de propósito:
 //
-// * `INTERNAL_API_URL` (http://backend:8000) — Server Components, dentro da rede
-//   do compose. Não passa por CORS e não expõe nada ao bundle.
-// * `NEXT_PUBLIC_API_URL` (http://localhost:8000) — o que o navegador alcança.
-//   Vai para o bundle, então nunca pode carregar segredo.
+// * Server Components: direto, pela rede do compose (`INTERNAL_API_URL`), com o
+//   cookie de sessão repassado — ver `lib/server.ts`.
+// * Navegador: `/api/...`, no **mesmo** endereço do app. O Next repassa ao backend
+//   (`rewrites` em `next.config.mjs`). O backend nunca fica exposto, o cookie de
+//   sessão vale para as duas coisas, e não há CORS no caminho.
 
-const SERVER_API = process.env.INTERNAL_API_URL ?? "http://backend:8000";
-
-export const BROWSER_API =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+export const BROWSER_API = "/api";
 
 // Dinheiro chega como **string**, sempre com duas casas. `JSON.parse` do
 // navegador transformaria número em double, e 0,10 voltaria a não ser
@@ -95,9 +93,9 @@ export type Transaction = {
   category_id: string | null;
   categorization_status: CategorizationStatus;
   category_source: CategorySource | null;
-  // A confiança **crua** do modelo, entre 0 e 1 — string, como todo NUMERIC.
-  // É NULL depois de uma correção manual: o número passa a morar em
-  // `categorization_reviews`, no backend.
+  // Confiança que o LLM declarava, entre 0 e 1 — só em decisões anteriores a
+  // dez/2026, quando ele foi removido. NULL em tudo que a Pluggy, uma regra ou o
+  // titular decidiu.
   category_confidence: Money | null;
   // Qual regra do titular decidiu. NULL com `category_source = "RULE"` é a regra
   // embutida de conta própria.
@@ -147,14 +145,13 @@ export type CategorySource = "PLUGGY" | "RULE" | "EMBEDDING" | "LLM" | "MANUAL";
 export type Kind = "INCOME" | "EXPENSE" | "TRANSFER";
 
 // Espelha `CategoryRead` do backend, que sai de `load_catalog` — o mesmo catálogo
-// que vira o `enum` do JSON Schema do Ollama. O rótulo é qualificado
+// em que o de/para da Pluggy resolve os rótulos. O rótulo é qualificado
 // ("Alimentação > Delivery") porque o nome cru pode ser ambíguo entre dois pais.
 export type Category = {
   id: string;
   label: string;
   kind: Kind;
   root_id: string;
-  pluggy_category_id: string | null;
 };
 
 export type QueueCounts = {
@@ -246,25 +243,6 @@ export type MonthlySeries = {
   months: MonthTotals[];
 };
 
-// --- Calibração ----------------------------------------------------------------
-// Espelha `CalibrationRead`: o acerto do LLM por faixa de confiança, medido pelas
-// respostas do titular. Os limites chegam como string, como todo Decimal.
-
-export type CalibrationBucket = {
-  lower: string;
-  upper: string;
-  reviews: number;
-  confirmed: number;
-};
-
-export type Calibration = {
-  threshold: string;
-  reviews: number;
-  confirmed: number;
-  buckets: CalibrationBucket[];
-  without_confidence: CalibrationBucket;
-};
-
 export type CategorizationOutcome = {
   status: string;
   started_at: string;
@@ -288,21 +266,6 @@ export type Page<T> = {
 
 export type Fetched<T> = { ok: true; data: T } | { ok: false; error: string };
 
-export async function serverFetch<T>(path: string): Promise<Fetched<T>> {
-  try {
-    // `no-store`: sem isso o Next cacheia no build e a tela mostra um estado
-    // congelado em vez do atual.
-    const res = await fetch(`${SERVER_API}${path}`, { cache: "no-store" });
-    if (!res.ok) {
-      const detail = await res.text();
-      return { ok: false, error: `HTTP ${res.status} — ${detail.slice(0, 300)}` };
-    }
-    return { ok: true, data: (await res.json()) as T };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
 const BRL = new Intl.NumberFormat("pt-BR", {
   style: "currency",
   currency: "BRL",
@@ -314,7 +277,7 @@ export function formatMoney(value: Money | null): string {
   return BRL.format(Number(value));
 }
 
-/** Confiança do modelo em pt-BR, com as três casas que o NUMERIC(4,3) carrega. */
+/** Confiança do LLM antigo em pt-BR, com as três casas que o NUMERIC(4,3) carrega. */
 export function formatConfidence(value: Money | null): string {
   if (value === null) return "—";
   return Number(value).toLocaleString("pt-BR", {
@@ -341,6 +304,7 @@ export const SOURCE_LABEL: Record<CategorySource, string> = {
   PLUGGY: "Pluggy",
   RULE: "regra",
   EMBEDDING: "embedding",
+  // Decisões anteriores a dez/2026, quando o LLM foi removido.
   LLM: "LLM",
   MANUAL: "você",
 };

@@ -1,9 +1,9 @@
-"""Endpoints da Fase 3, exercitados pela app inteira.
+"""Endpoints de categorização, exercitados pela app inteira.
 
 Mesmo desenho de `test_api_connections.py`: `httpx.ASGITransport`, sem lifespan e
-sem servidor, com a sessão e o cliente do Ollama entrando por
-`dependency_overrides`. O `runner` é neutralizado — aqui o alvo é a resposta do
-endpoint, não a task de background, que tem o seu próprio módulo.
+sem servidor, com a sessão entrando por `dependency_overrides`. O `runner` é
+neutralizado — aqui o alvo é a resposta do endpoint, não a task de background, que
+tem o seu próprio módulo.
 """
 
 import uuid
@@ -14,7 +14,6 @@ import httpx
 import pytest
 from sqlalchemy import text
 
-from app.api.deps import get_ollama_client
 from app.core.tenancy import get_tenant_session, resolve_tenant_id
 from app.main import create_app
 from app.services.categorization import runner
@@ -43,7 +42,6 @@ def api(app_tenant_session, monkeypatch):
 
         app.dependency_overrides[get_tenant_session] = override_session
         app.dependency_overrides[resolve_tenant_id] = lambda: TENANT_A
-        app.dependency_overrides[get_ollama_client] = lambda: object()
 
         if running:
             monkeypatch.setattr(runner, "schedule_categorization", lambda **kwargs: False)
@@ -79,7 +77,7 @@ async def pending_transactions(app_tenant_session, tenants, account_a):
 
 
 async def test_run_returns_202_and_the_queue(api, pending_transactions) -> None:
-    """202 e nunca bloqueia: o backlog inicial leva de dez a vinte minutos."""
+    """202 e nunca bloqueia: a execução roda em background."""
     async with api() as client:
         response = await client.post("/categorization/run")
 
@@ -129,7 +127,7 @@ async def test_status_counts_the_queue_by_status(
     }
 
 
-async def test_reset_requeues_llm_rows(
+async def test_reset_requeues_pluggy_rows_by_default(
     api, app_tenant_session, tenants, pending_transactions
 ) -> None:
     tenant_a, _ = tenants
@@ -137,14 +135,14 @@ async def test_reset_requeues_llm_rows(
         await session.execute(
             text(
                 "UPDATE transactions SET categorization_status = 'CATEGORIZED', "
-                "category_source = 'LLM', kind = 'TRANSFER' WHERE external_id <> 'api-0'"
+                "category_source = 'PLUGGY', kind = 'TRANSFER' WHERE external_id <> 'api-0'"
             )
         )
 
     async with api() as client:
         body = (await client.post("/categorization/reset")).json()
 
-    assert body == {"source": "LLM", "transactions_reset": 2}
+    assert body == {"source": "PLUGGY", "transactions_reset": 2}
 
     async with app_tenant_session(tenant_a) as session:
         pending = await session.scalar(
@@ -154,7 +152,7 @@ async def test_reset_requeues_llm_rows(
 
 
 async def test_reset_of_manual_is_refused(api) -> None:
-    """A correção do usuário é a régua para medir o LLM. Nenhum endpoint a apaga."""
+    """A correção do usuário é a medida do acerto da Pluggy. Nenhum endpoint a apaga."""
     async with api() as client:
         response = await client.post("/categorization/reset", params={"source": "MANUAL"})
 

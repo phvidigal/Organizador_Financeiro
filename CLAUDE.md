@@ -1,16 +1,21 @@
 # Organizador Financeiro — contexto para agentes
 
-SaaS de finanças pessoais: agregação via Open Finance (Pluggy), categorização por
-LLM self-hosted (Ollama), multi-tenancy com RLS e conformidade com a LGPD.
+SaaS de finanças pessoais: agregação via Open Finance (Pluggy), categorização pela
+própria Pluggy (o machine learning deles) com regras do titular e correção manual
+por cima, multi-tenancy com RLS e conformidade com a LGPD.
 Uso pessoal, um único tenant ativo, schema já preparado para vários.
 
 **Estado:** Fases 0 a 3 concluídas (infra, schema, integração Pluggy,
-categorização por LLM). Fase 4 construída — **tela de revisão** com calibração
-do LLM, **painel mensal** com tendência, **extrato** com filtros e exportação CSV,
+categorização). **Desde dez/2026 não há LLM**: o Ollama foi removido e a categoria é
+a da Pluggy, traduzida por um de/para. Fase 4 construída — **tela de revisão**,
+**painel mensal** com tendência, **extrato** com filtros e exportação CSV,
 **regras do titular** e **conta própria por evidência** —, falta conferir o
 painel contra o extrato real (ver
-[`docs/pendencias-no-host.md`](docs/pendencias-no-host.md)). O roadmap completo e
-o racional das decisões estão no [README](README.md).
+[`docs/pendencias-no-host.md`](docs/pendencias-no-host.md)). **Pronto para
+hospedar** fora do PC: login de um usuário (desligado por padrão), HTTPS por Caddy
+e coleta agendada — passo a passo em [`docs/deploy.md`](docs/deploy.md), ainda sem
+deploy feito. O roadmap completo e o racional das decisões estão no
+[README](README.md).
 
 Idioma: código e schema em inglês; comentários, docs e conteúdo de usuário em
 pt-BR. Commits em pt-BR.
@@ -37,11 +42,11 @@ A primeira regra vale para **qualquer** `category_source`, e não só `MANUAL`,
 porque `map_transaction` não emite as colunas de categoria: o `excluded.<col>`
 delas vale NULL e o status volta como `PENDING`. Com o predicado restrito a
 `MANUAL`, cada coleta automática da Pluggy — a cada ~24h — devolveria o histórico
-inteiro para a fila, queimando GPU para reproduzir a mesma resposta, sem erro e
-sem log.
+inteiro para a fila, sem erro e sem log, e desfaria o que a evidência de conta
+própria e as regras decidiram.
 
 A contrapartida importa: linha com `category_source IS NULL` **volta** para
-`PENDING`. É como uma transação marcada `FAILED` (Ollama fora do ar) se
+`PENDING`. É como uma transação marcada `FAILED` (erro inesperado no job) se
 re-enfileira sozinha — e é por isso que `store.apply_decision` deixa
 `category_source` NULL nesse caso, e só nesse.
 
@@ -60,21 +65,25 @@ classificado como "Transferências" continua contando como gasto. O
 `category_rule_id` é limpo em toda escrita que não seja de regra: senão desativar
 a regra devolveria à fila uma linha que outra pessoa redecidiu.
 
-São três caminhos: `apply_decision` (LLM), `apply_rule_decision` /
-`apply_own_transfer_evidence` (regras) e `apply_manual_decision` (titular). Os
-automáticos repetem `category_source IS DISTINCT FROM 'MANUAL'` no próprio
-UPDATE. **Precedência: MANUAL > evidência de conta própria > regra do titular >
-LLM.**
+São três caminhos: `apply_decision` (palpite da Pluggy, `category_source =
+'PLUGGY'`), `apply_rule_decision` / `apply_own_transfer_evidence` (regras) e
+`apply_manual_decision` (titular). Os automáticos repetem `category_source IS
+DISTINCT FROM 'MANUAL'` no próprio UPDATE. **Precedência: MANUAL > evidência de
+conta própria > regra do titular > Pluggy.**
 
-`apply_manual_decision` é a irmã, para a correção do titular: mesmas seis colunas,
-`category_source = 'MANUAL'`, status sempre `CATEGORIZED` e
-**`category_confidence = NULL`**.
+`category_confidence` só tem valor nas linhas que o LLM decidiu antes de dez/2026;
+nenhum caminho atual o preenche. `CategorySource.LLM` fica no enum pelo mesmo
+motivo: é histórico, e `POST /categorization/reset?source=LLM` o reprocessa pela
+Pluggy.
 
-Zerar a confiança só é seguro porque o chamador grava **antes** uma linha em
-`categorization_reviews` com `previous_confidence`. É de lá que a calibração se lê,
-não de `transactions.category_confidence`. Quem chamar `apply_manual_decision` sem
-registrar a revisão destrói exatamente o dado que a tela existe para produzir — e
-não há erro nem log, só uma medição que nunca fecha. O único chamador é
+`apply_manual_decision` é a irmã, para a correção do titular: mesmas colunas,
+`category_source = 'MANUAL'`, status sempre `CATEGORIZED`.
+
+O chamador grava **antes** uma linha em `categorization_reviews` com o estado
+anterior. É de lá que se lê se o titular confirmou o palpite ou o corrigiu — a
+única medida do acerto da Pluggy e o insumo das regras. Quem chamar
+`apply_manual_decision` sem registrar a revisão destrói exatamente o dado que a
+tela existe para produzir — e não há erro nem log. O único chamador é
 `PATCH /transactions/{id}`, e ele faz as duas coisas na mesma transação.
 
 `reset_categorization` é o caminho inverso, e recusa `MANUAL`.
@@ -93,6 +102,17 @@ Criou tabela nova com `tenant_id`? Precisa de `ENABLE ROW LEVEL SECURITY` + poli
 na migration **e** do nome em `TENANT_SCOPED_TABLES` (`app/models/__init__.py`),
 senão ela escapa do teste de isolamento.
 
+**O navegador no Supabase é um segundo caminho** (migration `0009`,
+[`docs/supabase.md`](docs/supabase.md)): roles `anon` (nada) e `authenticated`
+(só `SELECT` em cinco tabelas, e só o tenant de `users.auth_user_id = auth.uid()`,
+via `app_private.current_tenant_id()`). Toda tabela com `tenant_id` tem a policy
+**restritiva** `browser_tenant_guard` para esses dois roles; tabela nova precisa
+dela também, e o `GRANT` a `authenticated` é decisão de segurança — a lista está
+travada em `tests/test_browser_access.py`. Escrita pelo navegador, quando vier, é
+por função no banco que repete a invariante 1b, nunca `GRANT UPDATE`. Fora do
+Supabase a migration cria uma imitação dos roles e de `auth.uid()`, para o teste
+rodar de verdade.
+
 ### 3. Dinheiro é `NUMERIC(18,2)`, nunca float
 
 Sinal normalizado na ingestão: negativo = saída, sempre. A resposta da origem
@@ -109,15 +129,18 @@ como gasto (o erro oposto esconderia gasto real).
 A única inferência automática é por **evidência da origem**:
 `counterparty_is_holder IS TRUE` (o CPF ou o nome de quem pagou/recebeu, vindo da
 Pluggy, é o do titular). Aí o passo de regras do job manda a linha para
-`Transferências > Transferência entre contas próprias`. O LLM escolhendo essa
-categoria sem evidência é **pergunta** (`NEEDS_REVIEW`, `kind` do sinal mantido),
-nunca decisão — ver `decide.decide`.
+`Transferências > Transferência entre contas próprias`. O palpite "Same person
+transfer" da Pluggy sem evidência é **pergunta** (`NEEDS_REVIEW`, `kind` do sinal
+mantido), nunca decisão — ver `decide.decide`. "Transfers" genérico nem tem
+tradução no de/para.
 
 Categoria declara seu `kind`; a transação herda ao ser categorizada.
 
-`OWN_TRANSFER_LABEL` e `PIX_SENT_LABEL` (`catalog.py`) são as duas categorias que
-o código conhece pelo nome. Renomeá-las na taxonomia desliga o comportamento — o
-job só avisa; `test_seed_has_the_categories_the_code_knows_by_name` confere o seed.
+`OWN_TRANSFER_LABEL`, `PIX_SENT_LABEL` e `PIX_RECEIVED_LABEL` (`catalog.py`) são as
+categorias que o código conhece pelo nome, e os valores de
+`category_map.PLUGGY_TO_LOCAL` são rótulos qualificados. Renomear na taxonomia
+desliga o comportamento — `test_seed_has_the_categories_the_code_knows_by_name` e
+`test_every_target_of_the_map_exists_in_the_seeded_taxonomy` conferem o seed.
 
 ### 5. Migration e modelos não podem divergir
 
@@ -134,22 +157,37 @@ Declarou `default=` num modelo? Declare `server_default=` junto, senão o
 autogenerate propõe dropar o default do banco e todo `INSERT` em SQL cru passa a
 violar `NOT NULL`.
 
-### 6. Segurança — o app não tem login, e estas camadas são o que o substitui
+### 6. Segurança — só local sem login, publicado só com login e HTTPS
 
-Quem alcança a API lê e altera o extrato inteiro. Enquanto não houver
-autenticação, quatro regras mantêm esse "quem" restrito ao titular, na própria
-máquina — e quebrar qualquer uma delas abre o extrato sem erro nenhum:
+Quem alcança a API lê e altera o extrato inteiro. O app roda de dois jeitos: **só
+local, sem login** (o padrão, na máquina do titular) ou **publicado**, com login de
+um usuário e HTTPS ([`docs/deploy.md`](docs/deploy.md)). Quebrar qualquer regra
+abaixo abre o extrato sem erro nenhum:
 
 - **Porta só em `127.0.0.1`, e o banco sem porta nenhuma** (`docker-compose.yml`).
   Sem o prefixo, o Docker publica em todas as interfaces e o Wi-Fi inteiro entra.
   O Postgres não é publicado: tudo o alcança por `db:5432`, na rede do compose.
   Publicá-lo abriria o superusuário — e no Windows ainda esbarra nas faixas de
-  porta que o Hyper-V reserva.
-- **`Host` local** (`TrustedHostMiddleware` no backend com `Settings.allowed_hosts`;
-  `frontend/src/middleware.ts` no Next). É o que barra DNS rebinding.
-  `Settings._hosts_are_local` **recusa subir** com host de fora da máquina: abrir
-  o app para a rede passa obrigatoriamente por implementar login antes. Não
-  afrouxe a trava sem trazer a autenticação junto.
+  porta que o Hyper-V reserva. Hospedado, só o Caddy publica (80 e 443).
+- **O navegador fala só com o Next.** A API chega por `/api/*`, que o Next repassa
+  a `INTERNAL_API_URL` (`rewrites` em `next.config.mjs`). O proxy troca o `Host`
+  pelo do backend e repassa `Origin` e `Cookie`.
+- **`Host` conhecido** (`TrustedHostMiddleware` com `Settings.trusted_hosts`;
+  `frontend/src/middleware.ts`). É o que barra DNS rebinding. Conhecidos são os
+  nomes locais e os de **`PUBLIC_HOSTS`** — e o backend **recusa subir** com
+  `PUBLIC_HOSTS` sem login e sem `SESSION_COOKIE_SECURE=true`
+  (`Settings._public_access_needs_login`). `ALLOWED_HOSTS` continua aceitando só
+  nomes locais (`_hosts_are_local`): abrir o app não pode ter um caminho que pule
+  aquela checagem. O `middleware.ts` repete a regra por conta própria — nome
+  público só é atendido se `GET /auth/session` disser que o login está ligado —,
+  porque pelo proxy o backend vê o próprio `Host`, não o público.
+- **Sessão** (`app/core/auth.py`), quando `AUTH_PASSWORD_HASH` e `AUTH_SECRET_KEY`
+  estão definidos. `AuthMiddleware` exige sessão em **tudo** fora de
+  `PUBLIC_PATHS` (rota nova nasce protegida); `resolve_tenant_id` tira o tenant da
+  sessão e **ignora `X-Tenant-Id`**. Cookie `HttpOnly`, `SameSite=Lax`, assinado
+  com HMAC de uma chave que deriva do segredo **e** do hash da senha — trocar
+  qualquer um revoga toda sessão; não há outra revogação. Login com trava global
+  de tentativas (`LoginThrottle`) e scrypt numa thread.
 - **Escrita de outra origem é recusada** (`app/core/security.py`). O CORS esconde
   a resposta, mas não impede a execução de um POST simples.
 - **`raw_payload` por lista de permissão** (`mappers.RAW_TRANSACTION_FIELDS`). O
@@ -157,14 +195,24 @@ máquina — e quebrar qualquer uma delas abre o extrato sem erro nenhum:
   pagou ou recebeu — não chega ao banco. Campo novo só entra por decisão
   explícita, nunca por ter aparecido na resposta. A migration `0006` limpou o
   histórico com uma cópia congelada da lista; não a edite junto.
+- **Erro de configuração não ecoa o ambiente.** `Settings` tem
+  `hide_input_in_errors=True`: o erro de um validador de modelo repetiria todas as
+  variáveis, segredos inclusive, no log do container que se recusou a subir.
 - **`counterparty_is_holder` é só o booleano.** O sync compara o documento e o
   nome da contraparte com os do titular (`taxNumber`/`owner` das contas) **em
   memória**, em `mappers.counterparty_is_holder`, e grava apenas o resultado.
   `HolderIdentity` tem `repr` que mostra só contagens, para um traceback não levar
   CPF ao log. Não persista o documento "para depurar": o diagnóstico mostra
   contagens (`GET /pluggy/diagnostics` → `titular`, `contraparte`).
+- **CSP com nonce** (`frontend/src/middleware.ts`). Cada request ganha um nonce; o
+  Next o lê do cabeçalho do request e o põe nos scripts que gera, e
+  `'strict-dynamic'` barra o resto — inclusive `onerror=` injetado por uma
+  descrição mal escapada. Depende de **toda tela ser dinâmica** (`layout.tsx`
+  força `dynamic`): página estática sai sem nonce e não hidrata. `style-src` aceita
+  `unsafe-inline` porque as barras usam `style=""`; `script-src`, nunca.
 
-Testes: `tests/test_api_security.py`, `tests/test_config.py`,
+Testes: `tests/test_api_security.py`, `tests/test_api_auth.py`,
+`tests/test_auth_pure.py`, `tests/test_config.py`,
 `tests/test_pluggy_mappers.py`, `tests/test_pluggy_sync.py` e
 `tests/test_migrations.py`.
 
@@ -204,7 +252,7 @@ carrega TypeScript nem código-fonte).
 - **Duas máquinas, e só uma tem o dado real.** O código é escrito numa máquina de
   desenvolvimento (Windows) que roda a stack em Docker com dados sintéticos — a
   suíte, o typecheck e as telas dá para conferir ali antes do push. O app de
-  verdade (banco com o extrato, Ollama na GPU) roda em **outra** máquina, que a
+  verdade (banco com o extrato) roda em **outra** máquina, que a
   sessão não alcança. Mudança que exija comando lá (rebuild, migration,
   conferência com dado real) entra em
   [`docs/pendencias-no-host.md`](docs/pendencias-no-host.md) no mesmo commit —
@@ -222,16 +270,26 @@ carrega TypeScript nem código-fonte).
   `node server.js`, usuário `node`) — é o que a máquina de uso roda. A máquina de
   desenvolvimento põe `COMPOSE_FILE=docker-compose.yml;docker-compose.dev.yml` no
   `.env` e ganha `next dev` com bind mount e polling. Duas consequências:
-  `NEXT_PUBLIC_API_URL` é embutido **no build** (é `build.args`, trocar exige
-  `--build`); e mudança de frontend só chega à máquina de uso com
-  `docker compose up -d --build frontend`.
+  o destino do proxy `/api` (`INTERNAL_API_URL`) é lido **no build** (é `ARG` no
+  Dockerfile); e mudança de frontend só chega à máquina de uso com
+  `docker compose up -d --build frontend`. `PUBLIC_HOSTS`, ao contrário, o
+  `middleware.ts` lê em runtime.
+- **Hospedado é uma terceira sobreposição**, `docker-compose.hosting.yml` (Caddy
+  com HTTPS, backend sem `--reload`, `restart: unless-stopped`), ligada por
+  `COMPOSE_FILE` no `.env` do servidor. Ver `docs/deploy.md`.
+- **Banco no Supabase é outra sobreposição**, `docker-compose.supabase.yml`:
+  o backend do PC passa a usar `SUPABASE_DATABASE_URL` e
+  `SUPABASE_ALEMBIC_DATABASE_URL`; o Postgres local continua de pé e as variáveis
+  `TEST_*` apontam para ele. Ver `docs/supabase.md`.
+- **`oracle-a1.yml` tenta criar a VM Arm grátis da Oracle** em agendamento
+  (`infra/oracle/launch_a1.py`, lock próprio com hash). Só roda com a variável
+  `OCI_LAUNCH_ENABLED=true` e se desliga ao conseguir. O log é público: o script
+  não imprime nada que venha da Oracle — não acrescente debug. Ver
+  `docs/oracle-a1.md`.
 - **Server Component roda em UTC.** Data e hora formatadas no servidor passam por
   `formatDate` (`lib/api.ts`), que fixa `FUSO = "America/Sao_Paulo"`; o "mês
   corrente" sai de `lib/periodo.ts`. `toLocaleString` sem `timeZone` mostra três
   horas adiantado.
-- **Ollama roda fora do Docker**, alcançado em `host.docker.internal:11434`.
-  Modelo: `qwen3.5:9b`. Há GPU dedicada — pode chamar uma vez por transação.
-  Diagnóstico: `GET /health/ollama`.
 - **`.env` é gitignored** e contém a senha real do banco. `.env.example` tem
   placeholders. Nunca commite o primeiro.
 - **Novo módulo de teste com `async def`** precisa de
@@ -249,9 +307,26 @@ carrega TypeScript nem código-fonte).
   string numa coluna `date` levanta `AttributeError: 'str' object has no
   attribute 'toordinal'` — o psycopg aceitaria, o asyncpg não. Data literal
   *dentro* da string SQL funciona; como parâmetro, não.
+- **Pooler em modo transação** (Supavisor na 6543, PgBouncer): ligue
+  `DATABASE_TRANSACTION_POOLER=true`, senão o asyncpg reusa prepared statements
+  entre conexões e quebra (`app/core/db.connect_args`). O `SET LOCAL` do tenant
+  continua valendo. `tests/test_transaction_pooler.py` só roda com
+  `TEST_TRANSACTION_POOLER=true` e a URL de teste atrás de um pooler.
+- **Coleta agendada** (`app/services/sync_schedule.py`), com
+  `SYNC_INTERVAL_HOURS` > 0: uma task no lifespan que reserva as conexões vencidas
+  em `last_synced_at` (`FOR UPDATE SKIP LOCKED`, como o botão) e chama o mesmo
+  `runner.schedule_sync`, com `chain_categorization` como gancho. Sem credenciais
+  da Pluggy, só loga um aviso.
 - **Mock de HTTP é `httpx.MockTransport`**, que já vem no httpx. Não adicione
   `respx` nem `pytest-httpx`: o `AsyncClient` injetável que ele exige é o mesmo
   mecanismo que o teste ponta a ponta do sync usa.
+- **Dependência do Python entra pelo lock.** A imagem instala
+  `backend/requirements-dev.lock` com `--require-hashes`; os `requirements*.txt`
+  são só a entrada da resolução. Mexeu num deles? Regere o lock com o comando do
+  cabeçalho dele (atualizando a data do `--exclude-newer`), senão a CI falha.
+- **CI** (`.github/workflows/ci.yml`): ruff, lock em dia, `alembic upgrade head`
+  + `alembic check`, pytest contra Postgres 16 com o `app_user` de verdade,
+  typecheck e `next build`. Actions fixadas por SHA de commit.
 
 ---
 
@@ -317,93 +392,86 @@ devolve valor de segredo, só nomes de campo.
 
 ## Fase 3 — como a categorização funciona
 
-Uma chamada ao Ollama por transação, com a categoria restrita por JSON Schema.
-Mesma fronteira de camadas da Fase 2, e pelo mesmo motivo:
+**Sem LLM desde dez/2026.** A categoria é a que a Pluggy atribuiu (o machine
+learning deles), gravada pelo sync em `transactions.pluggy_category_name` e
+traduzida para a nossa taxonomia por `PLUGGY_TO_LOCAL`
+(`app/services/pluggy/category_map.py`). Não há chamada externa na categorização:
+o job é rápido e determinístico.
 
-| Módulo (`app/services/categorization/`) | Muda quando | Conhece |
+| Módulo | Muda quando | Conhece |
 |---|---|---|
-| `client.py` | a API do Ollama muda | httpx |
-| `catalog.py` | a taxonomia muda | SQLAlchemy (só leitura) |
-| `prompt.py` | o prompt ou o schema mudam | nada (puro) |
-| `decide.py` | a regra de `NEEDS_REVIEW` muda | nada (puro) |
-| `store.py` | as colunas de categorização mudam | SQLAlchemy |
-| `job.py` | a orquestração muda | todos acima |
-| `runner.py` | — | é a única parte que fala com o event loop |
+| `pluggy/category_map.py` | a taxonomia de um dos lados muda | o dicionário; SQLAlchemy só no relatório |
+| `categorization/catalog.py` | a taxonomia muda | SQLAlchemy (só leitura) |
+| `categorization/decide.py` | a regra de `NEEDS_REVIEW` muda | nada (puro) + o de/para |
+| `categorization/rules.py` | as regras do titular mudam | SQLAlchemy |
+| `categorization/store.py` | as colunas de categorização mudam | SQLAlchemy |
+| `categorization/job.py` | a orquestração muda | todos acima |
+| `categorization/runner.py` | — | é a única parte que fala com o event loop |
 
 O que é fácil de quebrar sem saber:
 
-- **O `enum` do schema é o que garante a categoria.** `build_schema` põe os
-  rótulos do tenant dentro de `format`, e o Ollama restringe a gramática da
-  geração a eles — resposta fora da taxonomia deixa de ser possível. Trocar por
-  string livre reintroduz o parsing que este desenho existe para evitar.
-- **Rótulo é qualificado** (`"Alimentação > Delivery"`). O índice único é
-  `(tenant_id, parent_id, name)`, então nome cru pode ser ambíguo.
-- **`kind` é herdado de `categories.kind`** ao gravar (ver invariante 1b).
-- **Dois eixos de falha, e confundi-los custa caro.** `FAILED` é infraestrutura;
-  `NEEDS_REVIEW` é conteúdo. Ollama fora do ar aborta a execução e deixa as linhas
-  `PENDING` — marcar centenas como `FAILED` exigiria um reset para recuperar.
-- **Uma unidade de trabalho por transação**, e nenhuma chamada HTTP com transação
-  de banco aberta. É o que torna o job retomável.
-- **Concorrência 1.** O Ollama serializa requisições por padrão: paralelismo não
-  acelera, só enfileira.
-- **A confiança gravada é a crua do modelo.** A concordância com a Pluggy entra na
-  *decisão*, nunca no número — misturar destruiria o dado que a Fase 4 precisa
-  para medir a calibração contra as correções `MANUAL`.
+- **O de/para é N:1 e por nome.** A chave é o `category` em inglês que vem em cada
+  transação; o valor, um rótulo qualificado nosso. Várias categorias deles podem
+  cair numa nossa. `categories.pluggy_category_id` (1:1, da época em que o de/para
+  só comparava palpites com o LLM) **não é mais lido nem escrito**.
+- **Sem tradução = pergunta.** Categoria da Pluggy fora do dicionário, ou
+  transação que a Pluggy não categorizou, vai para `NEEDS_REVIEW` **sem
+  categoria** e com o `kind` do sinal. Mapear "por via das dúvidas" troca uma
+  pergunta por um total errado que ninguém nota. O relatório
+  (`POST /categories/pluggy-map`, e o passo 7 do sync) lista em `unmatched_pluggy`
+  o que falta traduzir.
+- **Pix pelo sinal.** "Transfer - PIX" não diz a direção: positivo vira
+  `Receitas > Pix recebido`, negativo `Outros > Pix enviado`. Os dois são
+  **pergunta** ("de quem veio?", "com o que foi gasto?"), com o `kind` da categoria.
+  A resposta do titular costuma virar regra.
+- **TRANSFER não vem de palpite.** "Transfers" genérico e "Other" ficam fora do
+  de/para de propósito; "Same person transfer" entra, mas sem evidência é
+  pergunta. "Credit card payment" e investimentos são adotados — é o que tira a
+  fatura e a aplicação dos gastos.
+- **`kind` é herdado da nossa categoria** ao gravar (invariante 1b), não da semântica
+  da Pluggy: ela trata investimento como gasto, nós como TRANSFER.
+- **Decisão da Pluggy é preservada no re-sync** (`keep_if_decided`). Se eles
+  mudarem a categoria de uma transação já decidida, o app não acompanha; reprocessar
+  é `POST /categorization/reset?source=PLUGGY`.
 
 Endpoints: `POST /categorization/run` (202, `limit` opcional),
-`GET /categorization/status`, `POST /categorization/reset` (`source`, recusa
-`MANUAL`). O sync encadeia a categorização ao terminar em `SUCCESS` com escrita —
-o gancho é `_chain_categorization` em `app/api/v1/connections.py`, e mora lá, e não
-em `pluggy/runner.py`, porque aquele pacote não deve conhecer a Fase 3.
+`GET /categorization/status`, `POST /categorization/reset` (`source`, default
+`PLUGGY`; `LLM` reprocessa o histórico antigo; recusa `MANUAL`). O sync encadeia a
+categorização ao terminar em `SUCCESS` com escrita — o gancho é
+`chain_categorization` em `app/api/v1/connections.py`, e mora lá, e não em
+`pluggy/runner.py`, porque aquele pacote não deve conhecer a fila.
 
 ### Limitações conhecidas
 
-- **Descrição corrigida na origem não invalida a categoria.** O re-sync preserva a
-  decisão; reprocessar é `POST /categorization/reset`.
 - **O lock é por processo**, chaveado por tenant. Mesma ressalva do sync com
   `uvicorn --workers > 1`.
-- **Os dois sinais de `NEEDS_REVIEW` pesam quase igual — não remova nenhum.**
-  🔬 Nas 333 transações reais: 51 vieram de discordância com a Pluggy, 45 de
-  confiança abaixo de `LOW_CONFIDENCE = 0.70`. O `qwen3.5:9b` responde `0.950` na
-  maioria (269 de 333), mas também `0.650`, `0.450` e `0.150` quando a descrição
-  é genérica. Uma amostra de dez sugeriu que o número era constante; não era.
-- **`Pix recebido` é `INCOME` e mora sob `Receitas`** (migration 0004), não sob
-  `Transferências`. 🔬 Sob a raiz antiga, mais de 99% do dinheiro que entrava
-  ficava fora dos totais e `Receitas` só via rendimento de investimento. O caso de
-  conta própria tem casa separada:
-  `Transferências > Transferência entre contas próprias`.
-- **A confiança é o canal de pergunta do LLM.** Só o titular sabe quem é o
-  remetente de um Pix, então a regra 3b do `SYSTEM_PROMPT` manda usar confiança
-  abaixo de 0.5 quando a descrição não decide — o que joga a linha em
-  `NEEDS_REVIEW` em vez de cravar. 🔬 Funciona: os 32 `Pix recebido` reais foram
-  todos para revisão. Afrouxar essa regra transforma pergunta em palpite.
-- **Escolher certas categorias também é pergunta.** `Outros > Pix enviado`
-  (migration `0008`, agora `EXPENSE`) quer dizer "não sei com o que foi gasto": vai
-  para revisão com qualquer confiança, com a pergunta que a tela mostra
-  (`decide.question_for`). Conta própria sem evidência idem (invariante 4).
-- **O prompt tem a linha "contraparte"** (pessoa física / empresa), tirada do
-  **tipo** de documento que `raw_payload.paymentData` guarda e do
-  `counterparty_is_holder`. Nunca nome nem número.
-- **`Investimentos` é `TRANSFER`, e a distinção com o rendimento é frágil.**
-  Aplicar/resgatar move o principal (`Investimentos > …`, TRANSFER); juros e
-  dividendos são dinheiro novo (`Receitas > Rendimentos e investimentos`, INCOME).
-  A regra 4 do `SYSTEM_PROMPT` é o que separa as duas — mexer nela sem conferir
-  "Valor recebido de Investimentos" transforma receita em transferência.
+- **"Shopping" é balde.** 🔬 No extrato real absorveu 50 de 333 linhas, inclusive
+  compra de investimento e recarga de transporte. É adotado como `Compras`; o
+  conserto é regra do titular.
+- **"Pension"/"Retirement" sem tradução**: qual é previdência privada (TRANSFER) e
+  qual é aposentadoria (receita) não dá para afirmar sem medir. Vão para a revisão.
+- **`Investimentos` é `TRANSFER`, e a fronteira com o rendimento depende da
+  Pluggy**: "Proceeds interests and dividends" é receita; "Investments" e afins,
+  transferência. Se eles errarem a fronteira, é regra do titular.
+- **O histórico do LLM** (linhas `category_source = 'LLM'`, com
+  `category_confidence`) fica no banco e continua valendo. As medições da época
+  estão no README e em `docs/fases-3-5.md`.
 
 ## Fase 4 — regras do titular e conta própria
 
-O job (`categorization/job.py`) roda um **passo de regras antes do LLM**, numa
-unidade de trabalho própria, sem HTTP e sem gastar GPU:
+O job (`categorization/job.py`) roda um **passo de regras antes do palpite da
+Pluggy**, numa unidade de trabalho própria:
 
 1. **evidência** (`store.apply_own_transfer_evidence`): toda linha com
    `counterparty_is_holder IS TRUE` e fonte ≠ MANUAL vira conta própria (`RULE`,
-   `category_rule_id` NULL), inclusive decisões antigas do LLM; a que perdeu a
+   `category_rule_id` NULL), inclusive palpites da Pluggy e decisões antigas do
+   LLM; a que perdeu a
    evidência (re-sync com contraparte corrigida) volta para a fila;
 2. **regras do titular** (`rules.apply_rules`) sobre o que não tem decisão.
 
-O que sobra `PENDING` vai para o Ollama. Uma regra nasce de uma resposta:
+O que sobra `PENDING` fica com o palpite da Pluggy. Uma regra nasce de uma resposta:
 `PATCH /transactions/{id}` com `rule_pattern` cria uma `CategoryRule` CONTAINS e a
-aplica na hora às linhas `NULL`/`LLM` que casam. `PATCH /rules/{id}` desativa
+aplica na hora às linhas `NULL`/`PLUGGY`/`LLM` que casam. `PATCH /rules/{id}` desativa
 (`reset_rule_decisions`, só o que ela decidiu) ou reativa.
 
 O que é fácil de quebrar sem saber:
@@ -440,9 +508,10 @@ ordem não é negociável:
    `previous_confidence`);
 2. `store.apply_manual_decision`, que sobrescreve.
 
-Sem o passo 1, depois do UPDATE não dá para saber se o titular **confirmou** a
-escolha do LLM ou a **corrigiu** — e é essa diferença, e só ela, que responde se
-`0.450` erra mais que `0.950`.
+Sem o passo 1, depois do UPDATE não dá para saber se o titular **confirmou** o
+palpite automático ou o **corrigiu** — e é essa diferença, e só ela, que mede o
+quanto a categoria da Pluggy acerta. (`previous_confidence` só tem valor nas
+respostas a decisões do LLM antigo.)
 
 O que é fácil de quebrar sem saber:
 
@@ -453,23 +522,25 @@ O que é fácil de quebrar sem saber:
 - **Confirmar a sugestão também grava.** Uma tela que só registrasse discordância
   mediria erro com numerador sem denominador. O botão "Confirmar" existe para isso,
   e por isso custa um clique.
-- **`GET /categories` reusa `load_catalog`**, o mesmo carregamento que monta o
-  `enum` do JSON Schema do Ollama. É o que garante que o humano escolha da mesma
-  lista que o modelo pôde escolher; duas listas montadas por caminhos diferentes
-  divergiriam na primeira categoria criada, e a correção deixaria de ser
-  comparável. Só categorias ativas — transação apontando para uma desativada mostra
+- **`GET /categories` reusa `load_catalog`**, o mesmo carregamento em que o de/para
+  da Pluggy resolve os rótulos. É o que garante que o humano escolha da mesma
+  lista que a categorização automática pode produzir; duas listas montadas por
+  caminhos diferentes divergiriam na primeira categoria criada, e a correção
+  deixaria de ser comparável. Só categorias ativas — transação apontando para uma desativada mostra
   "categoria inativa" em vez de um nome inventado.
-- **A regra de `NEEDS_REVIEW` não é recomputada no cliente.** A tela mostra a
-  confiança e o palpite da Pluggy como fatos crus; o veredito vive em
-  `decide.decide` e em nenhum outro lugar.
+- **A regra de `NEEDS_REVIEW` não é recomputada no cliente.** A tela mostra o
+  palpite da Pluggy como fato cru e a pergunta pronta do backend
+  (`review_question`); o veredito vive em `decide.decide` e em nenhum outro lugar.
 - **`kind` é editável na tela, separado da categoria.** O default é herdado de
-  `categories.kind`; o override existe porque `Pix enviado` é TRANSFER mas pagar
-  alguém por um serviço é despesa, e só o titular sabe qual dos dois é.
-- **Corrigir também acontece em `/transacoes`**, e não só na fila: um erro do LLM
-  com confiança 0,95 e concordância com a Pluggy nunca entra em `NEEDS_REVIEW`, e
+  `categories.kind`; o override existe porque só o titular sabe se um Pix foi para
+  conta própria (TRANSFER) ou para pagar alguém (despesa).
+- **Corrigir também acontece em `/transacoes`**, e não só na fila: um palpite
+  errado da Pluggy que tem tradução no de/para nunca entra em `NEEDS_REVIEW`, e
   sem esse caminho ficaria sem conserto.
 
-Frontend em `frontend/src/`: `lib/api.ts` (cliente, tipos, formatação),
+Frontend em `frontend/src/`: `lib/api.ts` (tipos, formatação, `BROWSER_API =
+"/api"`), `lib/server.ts` (`serverFetch` e `getSession`: só para Server Component,
+repassa o cookie de sessão e manda para `/login` no 401),
 `lib/periodo.ts` (mês corrente, deslocar, nomes de mês e dia),
 `components/category-picker.tsx` (o controle que grava, com "sempre assim com
 [trecho]"), `components/row-editor.tsx` (`EditableRow`: a linha do extrato com o
@@ -487,11 +558,6 @@ ela chega como referência de cliente, não como valor.
   primeira abertura (promessa em cache no módulo) e abre numa linha própria, de
   largura total. Passar a taxonomia para cada linha, como antes, punha 5 mil
   `<option>` no DOM para corrigir uma.
-- **Calibração** (`app/services/categorization/calibration.py`,
-  `GET /categorization/calibration`): lê `categorization_reviews` com
-  `previous_source = 'LLM'` e conta, por faixa de `previous_confidence`, quantas
-  respostas mantiveram a categoria. É a régua para mexer em `LOW_CONFIDENCE`; a
-  tela marca as faixas com menos de 20 respostas como cedo demais.
 
 ## Fase 4 — como o painel soma
 
@@ -542,15 +608,15 @@ decidido e o que segue em aberto na LGPD. **Nada disso está implementado** — 
 antes de projetar algo que já tem decisão tomada, mas não comece a fase sem o
 usuário pedir.
 
-Um destaque, porque é fácil de errar sem ler: **não existe autenticação**;
-`X-Tenant-Id` é confiado cegamente e só há recusa quando
-`ENVIRONMENT=production`. O que segura isso hoje é o acesso só local — ver a
-invariante 6.
+Um destaque, porque é fácil de errar sem ler: o login é de **um** usuário, com o
+tenant padrão fixo na sessão (`DEFAULT_TENANT_ID`). Com o login desligado,
+`X-Tenant-Id` é confiado cegamente e só há recusa quando `ENVIRONMENT=production`
+— o que segura isso é o acesso só local. Vários usuários pagantes seguem fora de
+escopo (ver a invariante 6).
 
 ## Fora de escopo no MVP
 
 Plano comercial da Pluggy · embeddings na pipeline (as regras já existem) ·
 multi-tenancy real com vários usuários pagantes — só o schema preparado ·
-categorização por API externa (decidido manter o Ollama local: a assinatura do
-Claude não pode ser usada pelo backend, e a alternativa paga tiraria da máquina as
-descrições com nome de terceiros).
+categorização por LLM, local ou por API externa (removida em dez/2026: a
+categoria é a da Pluggy, com regras e correção do titular por cima).

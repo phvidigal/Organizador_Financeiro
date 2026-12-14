@@ -1,16 +1,16 @@
-"""Regras do titular — a camada da pipeline que vem antes do LLM.
+"""Regras do titular — a camada da pipeline que vem antes do palpite da Pluggy.
 
-É o laço de aprendizado que faltava: o titular responde uma vez na revisão,
-marca "sempre categorizar assim", e o próximo lançamento com o mesmo trecho na
-descrição nem chega ao Ollama. A tabela `category_rules` existia vazia desde a
-Fase 1 com o formato fixado; isto é o que a lê.
+É o laço de aprendizado: o titular responde uma vez na revisão, marca "sempre
+categorizar assim", e o próximo lançamento com o mesmo trecho na descrição já sai
+decidido, por cima do que a Pluggy diria. A tabela `category_rules` existia vazia
+desde a Fase 1 com o formato fixado; isto é o que a lê.
 
 Mesma divisão de `catalog.py`: a parte pura (normalizar, casar, sugerir o trecho)
 é o que precisa de teste e não deveria exigir banco; a consulta e a aplicação
 ficam no fim do módulo, e toda escrita passa por `store.apply_rule_decision`.
 
 **Precedência**, do mais forte para o mais fraco: MANUAL, evidência de conta
-própria, regra do titular, LLM. Uma regra nunca sobrescreve MANUAL nem a linha
+própria, regra do titular, Pluggy. Uma regra nunca sobrescreve MANUAL nem a linha
 cuja contraparte é o titular.
 """
 
@@ -152,14 +152,15 @@ async def apply_rules(
     *,
     rules: Sequence[Rule],
     catalog: CategoryCatalog,
-    include_llm: bool,
+    include_automatic: bool,
     now: datetime | None = None,
 ) -> int:
     """Aplica as regras às linhas que elas podem decidir. Devolve quantas mudaram.
 
-    `include_llm=False` é o passo do job: só o que ainda não tem decisão (fonte
-    NULL — PENDING ou FAILED). `include_llm=True` é a regra recém-criada, que vale
-    também para o que o LLM já tinha decidido: é para isso que o titular a criou.
+    `include_automatic=False` é o passo do job: só o que ainda não tem decisão
+    (fonte NULL — PENDING ou FAILED). `include_automatic=True` é a regra
+    recém-criada, que vale também para o que a Pluggy (ou, antes de dez/2026, o
+    LLM) já tinha decidido: é para isso que o titular a criou.
 
     Nunca MANUAL, nunca a linha cuja contraparte é o titular — a evidência ganha.
     A avaliação é em Python, e não em SQL, porque `fold` tira acento e o Postgres
@@ -170,8 +171,12 @@ async def apply_rules(
         return 0
 
     sources = [Transaction.category_source.is_(None)]
-    if include_llm:
-        sources.append(Transaction.category_source == CategorySource.LLM.value)
+    if include_automatic:
+        sources.append(
+            Transaction.category_source.in_(
+                [CategorySource.PLUGGY.value, CategorySource.LLM.value]
+            )
+        )
 
     result = await session.execute(
         select(Transaction.id, Transaction.description_raw).where(
@@ -195,7 +200,7 @@ async def apply_rules(
         category = catalog.by_id.get(rule.category_id)
         if category is None:
             # Regra apontando para categoria desativada: não ressuscita a categoria
-            # pela porta dos fundos. As linhas seguem para o LLM.
+            # pela porta dos fundos. As linhas seguem para o palpite da Pluggy.
             continue
         applied += await apply_rule_decision(
             session, transaction_ids=ids, category=category, rule_id=rule.id, now=now

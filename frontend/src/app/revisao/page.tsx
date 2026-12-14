@@ -1,16 +1,15 @@
 // A fila de revisão — a tela mais importante da Fase 4.
 //
 // O que ela produz não é conforto de uso: é `category_source = 'MANUAL'`, que é ao
-// mesmo tempo a correção do titular, a base das regras e a única régua para medir o
-// acerto do LLM. O quadro de calibração no fim da página é essa régua, lida de
-// `categorization_reviews`.
+// mesmo tempo a correção do titular, a base das regras e a única medida do acerto
+// da categorização da Pluggy (o log fica em `categorization_reviews`).
 //
 // **Os motivos de revisão aparecem como fatos crus, não como veredito.** A regra
-// que manda uma linha para cá vive em `decide.decide`, no backend: confiança abaixo
-// do limiar, discordância de raiz com a Pluggy, ou uma escolha que **é** uma
-// pergunta ("Pix enviado", conta própria sem evidência). Reimplementá-la aqui
+// que manda uma linha para cá vive em `decide.decide`, no backend: a Pluggy não
+// categorizou, a categoria dela não tem tradução, ou o palpite **é** uma pergunta
+// (Pix enviado ou recebido, conta própria sem evidência). Reimplementá-la aqui
 // criaria uma segunda cópia que diverge da primeira sem ninguém notar — então a
-// pergunta vem pronta do backend (`review_question`), e o resto são os números.
+// pergunta vem pronta do backend (`review_question`).
 
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -22,8 +21,6 @@ import {
   type Account,
   accountLabel,
   amountClass,
-  type Calibration,
-  type CalibrationBucket,
   type Category,
   type CategorizationStatusRead,
   formatConfidence,
@@ -32,16 +29,13 @@ import {
   KIND_LABEL,
   type Page,
   RULE_APPLIED_PARAM,
-  serverFetch,
   type Transaction,
 } from "@/lib/api";
+import { serverFetch } from "@/lib/server";
 
 export const metadata: Metadata = { title: "Revisão" };
 
 const PAGE_SIZE = 50;
-
-// Abaixo disso, a taxa de acerto de uma faixa oscila demais para orientar o limiar.
-const AMOSTRA_MINIMA = 20;
 
 export default async function RevisaoPage({
   searchParams,
@@ -58,16 +52,15 @@ export default async function RevisaoPage({
     offset: String(offset),
   });
 
-  const [page, categories, accounts, status, calibration] = await Promise.all([
+  const [page, categories, accounts, status] = await Promise.all([
     serverFetch<Page<Transaction>>(`/transactions?${query}`),
     serverFetch<Category[]>("/categories"),
     serverFetch<Account[]>("/accounts"),
     serverFetch<CategorizationStatusRead>("/categorization/status"),
-    serverFetch<Calibration>("/categorization/calibration"),
   ]);
 
   // Sem a taxonomia não há o que oferecer, e sem a fila não há o que responder: as
-  // duas são bloqueantes, ao contrário de contas, contadores e calibração.
+  // duas são bloqueantes, ao contrário de contas e contadores.
   if (!page.ok) return <BackendDown title="Revisão" error={page.error} />;
   if (!categories.ok) return <BackendDown title="Revisão" error={categories.error} />;
 
@@ -91,7 +84,7 @@ export default async function RevisaoPage({
               <>
                 {" "}
                 · {fila.categorized} já decidido(s)
-                {fila.pending > 0 && `, ${fila.pending} na fila do LLM`}
+                {fila.pending > 0 && `, ${fila.pending} a categorizar`}
                 {fila.failed > 0 && `, ${fila.failed} com falha`}
               </>
             )}
@@ -144,19 +137,22 @@ export default async function RevisaoPage({
                   {t.review_question && <span className="question">{t.review_question}</span>}
                   <div className="facts">
                     <span>
-                      LLM sugeriu{" "}
+                      {/* "LLM" só aparece em decisões anteriores a dez/2026. */}
+                      {t.category_source === "LLM" ? "LLM sugeriu" : "Sugestão"}{" "}
                       <strong>
                         {/* Categoria desativada depois de gravada não resolve rótulo:
                             `GET /categories` só devolve as ativas, de propósito. */}
-                        {t.category_id ? (sugerida?.label ?? "categoria inativa") : "nada"}
+                        {t.category_id ? (sugerida?.label ?? "categoria inativa") : "nenhuma"}
                       </strong>{" "}
                       ({KIND_LABEL[t.kind]})
                     </span>
+                    {t.category_confidence !== null && (
+                      <span>
+                        confiança <strong>{formatConfidence(t.category_confidence)}</strong>
+                      </span>
+                    )}
                     <span>
-                      confiança <strong>{formatConfidence(t.category_confidence)}</strong>
-                    </span>
-                    <span>
-                      Pluggy <strong>{t.pluggy_category_name ?? "—"}</strong>
+                      Pluggy <strong>{t.pluggy_category_name ?? "não categorizou"}</strong>
                     </span>
                   </div>
                 </div>
@@ -198,109 +194,10 @@ export default async function RevisaoPage({
 
       <p className="hint">
         Confirmar uma sugestão conta tanto quanto corrigi-la: as duas viram resposta sua,
-        e é a comparação entre elas que diz se a confiança do modelo significa alguma
-        coisa. Marque “sempre assim” quando o mesmo trecho for se repetir — o próximo
+        e é a comparação entre elas que mede o quanto a categoria da Pluggy acerta.
+        Marque “sempre assim” quando o mesmo trecho for se repetir — o próximo
         lançamento com ele não passa mais por aqui.
       </p>
-
-      {calibration.ok && <Calibracao data={calibration.data} />}
     </main>
-  );
-}
-
-function porcento(parte: number, todo: number): string {
-  if (todo === 0) return "—";
-  return `${Math.round((parte / todo) * 100)}%`;
-}
-
-function faixa(b: CalibrationBucket): string {
-  const fmt = (v: string) => Number(v).toLocaleString("pt-BR", { minimumFractionDigits: 2 });
-  return `${fmt(b.lower)} a ${fmt(b.upper)}`;
-}
-
-/** O acerto do LLM por faixa de confiança, medido pelas suas respostas. */
-function Calibracao({ data }: { data: Calibration }) {
-  const limiar = Number(data.threshold);
-  const linhas = [...data.buckets, ...(data.without_confidence.reviews > 0 ? [data.without_confidence] : [])];
-
-  return (
-    <section className="card" aria-labelledby="calibracao" style={{ marginTop: "1.5rem" }}>
-      <div className="spread row">
-        <h2 id="calibracao" className="card-title">
-          Quanto o LLM acerta
-        </h2>
-        <span className="muted">
-          {data.reviews === 0
-            ? "sem respostas ainda"
-            : `${porcento(data.confirmed, data.reviews)} confirmadas de ${data.reviews} resposta(s)`}
-        </span>
-      </div>
-      <p className="muted" style={{ marginTop: 0 }}>
-        Cada resposta sua a uma sugestão do LLM entra aqui: confirmar conta como acerto,
-        trocar a categoria conta como erro. Abaixo de{" "}
-        <strong>{formatConfidence(data.threshold)}</strong> de confiança a linha vem para a
-        revisão; se as faixas logo acima também errarem muito, o limiar está baixo.
-      </p>
-      {data.reviews === 0 ? null : (
-        <div className="table-scroll">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Confiança</th>
-                <th className="num">Respostas</th>
-                <th className="num">Confirmadas</th>
-                <th style={{ width: "40%" }}>Acerto</th>
-              </tr>
-            </thead>
-            <tbody>
-              {linhas.map((b) => {
-                const semConfianca = b === data.without_confidence;
-                const abaixo = !semConfianca && Number(b.upper) <= limiar;
-                const acerto = b.reviews ? b.confirmed / b.reviews : 0;
-                return (
-                  <tr key={semConfianca ? "sem" : b.lower}>
-                    <td className="nowrap">
-                      {semConfianca ? "sem número" : faixa(b)}
-                      {abaixo && <span className="badge">vai à revisão</span>}
-                    </td>
-                    <td className="num">{b.reviews}</td>
-                    <td className="num">{b.confirmed}</td>
-                    <td>
-                      {b.reviews === 0 ? (
-                        <span className="muted">—</span>
-                      ) : (
-                        <span className="bar-row">
-                          <span className="bar-track" style={{ display: "block" }}>
-                            <span
-                              className="bar bar-neutral"
-                              style={{ display: "block", width: `${acerto * 100}%` }}
-                            />
-                          </span>
-                          <span className="nowrap">
-                            {porcento(b.confirmed, b.reviews)}
-                            {b.reviews < AMOSTRA_MINIMA && (
-                              <span className="muted" title="Poucas respostas: o número ainda oscila">
-                                {" "}
-                                *
-                              </span>
-                            )}
-                          </span>
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {data.reviews > 0 && data.buckets.some((b) => b.reviews > 0 && b.reviews < AMOSTRA_MINIMA) && (
-        <p className="hint" style={{ marginTop: "0.75rem" }}>
-          * menos de {AMOSTRA_MINIMA} respostas na faixa — ainda cedo para mexer no limiar
-          por causa dela.
-        </p>
-      )}
-    </section>
   );
 }

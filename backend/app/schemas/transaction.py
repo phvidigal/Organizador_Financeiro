@@ -89,7 +89,7 @@ class TransactionCategorizeRequest(BaseModel):
     )
 
     # "Sempre categorizar assim lançamentos com este trecho." Vira uma regra
-    # CONTAINS, aplicada na hora ao que o LLM decidiu e ao que ainda está na fila —
+    # CONTAINS, aplicada na hora ao que a Pluggy decidiu e ao que ainda está na fila —
     # nunca ao que o titular já respondeu.
     rule_pattern: str | None = Field(
         default=None,

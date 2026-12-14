@@ -2,8 +2,8 @@
 
 // Dispara a categorização da fila e acompanha até terminar.
 //
-// O sync já encadeia a categorização sozinho; este botão é para o que sobrou — o
-// Ollama estava desligado na hora, ou uma regra desativada devolveu linhas à fila.
+// O sync já encadeia a categorização sozinho; este botão é para o que sobrou — uma
+// regra desativada devolveu linhas à fila, ou um reset do de/para.
 // O job roda em background no backend: aqui só se pergunta o status a cada poucos
 // segundos e, ao fim, a tela é revalidada para as respostas novas aparecerem.
 
@@ -43,10 +43,7 @@ export function CategorizeButton({
         }
         setRunning(false);
         const fim = status.last_outcome;
-        if (fim?.error?.type === "OllamaUnavailableError") {
-          // O caso comum, e inofensivo: nada foi marcado como falha, a fila espera.
-          setError("o Ollama não respondeu — os lançamentos continuam na fila. Confira em Diagnóstico.");
-        } else if (fim?.error) {
+        if (fim?.error) {
           setError(`a execução parou: ${String(fim.error.message ?? fim.error.type ?? "erro")}`);
         } else if (fim) {
           const partes = [`${fim.categorized} decidida(s)`, `${fim.needs_review} para revisar`];

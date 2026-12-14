@@ -328,8 +328,8 @@ async def test_limit_above_the_ceiling_is_rejected(api, synced_data) -> None:
 async def test_category_map_can_be_rerun_on_demand(
     api, admin_session, tenants, app_tenant_session
 ) -> None:
-    """Editar `PLUGGY_TO_LOCAL` e ver o efeito sem esperar 24h pela próxima
-    coleta da Pluggy."""
+    """Editar `PLUGGY_TO_LOCAL` e ver a cobertura sem esperar 24h pela próxima
+    coleta da Pluggy. Só leitura: nada é gravado."""
     tenant_a, _ = tenants
     await admin_session.execute(
         text(
@@ -345,13 +345,16 @@ async def test_category_map_can_be_rerun_on_demand(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["mapped"] == 1
+    # O fixture traz "Food and drinks", "Restaurants" e "Income"; o terceiro não tem
+    # tradução e é o que o relatório aponta para completar o dicionário.
+    assert body["mapped"] == 2
+    assert body["unmatched_pluggy"] == ["Restaurants"]
 
     async with app_tenant_session(TENANT_A) as session:
         gravado = await session.scalar(
             text("SELECT pluggy_category_id FROM categories WHERE name = 'Alimentação'")
         )
-    assert gravado == "05000000"
+    assert gravado is None
 
     # As demais entradas do de/para viram conflito porque este tenant de teste não
     # tem a taxonomia semeada — é o relatório fazendo o que deve.

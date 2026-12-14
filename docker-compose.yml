@@ -47,14 +47,12 @@ services:
       # uma segunda conexão como app_user para exercitar o RLS de verdade.
       TEST_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-finance}_test
       TEST_APP_DATABASE_URL: postgresql+asyncpg://${APP_DB_USER:-app_user}:${APP_DB_PASSWORD:-app_user}@db:5432/${POSTGRES_DB:-finance}_test
+    # Só para `curl` e `/docs` na própria máquina: as telas chegam ao backend pelo
+    # frontend (`/api`), nunca por esta porta.
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./backend:/app
-    extra_hosts:
-      # Necessário no Docker Engine (Linux) para alcançar o Ollama do host.
-      # No Docker Desktop (Windows/macOS) host.docker.internal já existe; repetir é inofensivo.
-      - "host.docker.internal:host-gateway"
     depends_on:
       db:
         condition: service_healthy
@@ -73,14 +71,14 @@ services:
     build:
       context: ./frontend
       target: prod
-      args:
-        # Embutido no bundle no build — trocar exige `up -d --build`.
-        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     environment:
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
-      # Chamadas server-side (React Server Components) saem de dentro da rede do
-      # compose, onde `localhost` seria o próprio container do frontend.
+      # O backend, pela rede do compose: é para onde vão as chamadas dos Server
+      # Components e o proxy `/api` do navegador (ver `frontend/next.config.mjs`).
+      # O navegador nunca fala com a porta 8000.
       INTERNAL_API_URL: http://backend:8000
+      # Nomes pelos quais o app é publicado (ver docs/deploy.md). A mesma variável
+      # do backend, que só a aceita com login ligado; vazia, só local.
+      PUBLIC_HOSTS: ${PUBLIC_HOSTS:-}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

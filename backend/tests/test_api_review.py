@@ -1,12 +1,15 @@
 """Correção manual de categoria — o endpoint que produz a régua da Fase 4.
 
 `PATCH /transactions/{id}` é o único caminho do sistema que grava
-`category_source = 'MANUAL'`, e com ele a base de regras da pipeline híbrida e a
-única medida do acerto do LLM. Duas coisas precisam ser verdade ao mesmo tempo, e
-elas puxam em direções opostas:
+`category_source = 'MANUAL'`, e com ele a base das regras do titular e a única
+medida do acerto da categorização automática. Duas coisas precisam ser verdade ao
+mesmo tempo, e elas puxam em direções opostas:
 
-* a correção **sobrescreve** a decisão do LLM — é o objetivo;
-* a decisão do LLM **não pode se perder** — é a medição.
+* a correção **sobrescreve** a decisão automática — é o objetivo;
+* a decisão automática **não pode se perder** — é a medição.
+
+Os cenários partem de uma decisão do LLM (anterior a dez/2026), com confiança: é o
+caso que exercita todas as colunas de `categorization_reviews`.
 
 É a linha de `categorization_reviews` que concilia as duas, e é isso que o grosso
 deste módulo verifica. O resto cobre o que já era invariante antes: `kind` andando
@@ -189,7 +192,7 @@ async def test_patch_grava_as_seis_colunas_como_manual(
     assert row.categorization_status == CategorizationStatus.CATEGORIZED
     assert row.kind == TransactionKind.TRANSFER
     assert row.categorized_at is not None
-    # Confiança é a autoavaliação de um modelo; escolha humana não tem análogo.
+    # A confiança antiga do LLM passa a morar em `categorization_reviews`.
     assert row.category_confidence is None
 
 
@@ -401,40 +404,3 @@ async def test_a_correcao_sobrevive_a_uma_re_sincronizacao(
     # `kind` anda junto: revertê-lo devolveria o valor ao total de gastos sem
     # nenhum sinal de que algo mudou.
     assert row.kind == TransactionKind.EXPENSE
-
-
-# ---------------------------------------------------------------------------
-# Calibração
-# ---------------------------------------------------------------------------
-
-
-async def test_calibration_counts_only_answers_to_the_llm(
-    api, app_tenant_session, categories, transaction_id
-) -> None:
-    """Confirmar e corrigir contam; a segunda resposta à mesma linha não — o
-    `previous_source` dela é MANUAL, e nada diz sobre o modelo."""
-    await apply_llm_decision(
-        app_tenant_session, transaction_id, categories["pix_enviado"], Decimal("0.950")
-    )
-
-    async with api() as client:
-        empty = (await client.get("/categorization/calibration")).json()
-        # Confirma a sugestão do LLM...
-        await client.patch(
-            f"/transactions/{transaction_id}",
-            json={"category_id": str(categories["pix_enviado"])},
-        )
-        # ...e muda de ideia depois.
-        await client.patch(
-            f"/transactions/{transaction_id}",
-            json={"category_id": str(categories["alimentacao"])},
-        )
-        response = await client.get("/categorization/calibration")
-
-    assert empty["reviews"] == 0
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert (body["reviews"], body["confirmed"]) == (1, 1)
-    assert body["threshold"] == "0.70"
-    top = body["buckets"][-1]
-    assert (top["lower"], top["reviews"], top["confirmed"]) == ("0.90", 1, 1)

@@ -2,7 +2,7 @@
 
 // Desativar e reativar uma regra.
 //
-// Desativar devolve à fila do LLM o que a regra decidiu — e só isso; o que alguém
+// Desativar devolve à fila o que a regra decidiu — e só isso; o que alguém
 // redecidiu depois não volta. A categorização dessas linhas é disparada **depois**
 // da resposta, num request à parte: só então a escrita já está confirmada no banco,
 // e o job não corre o risco de ler a fila antes dela.

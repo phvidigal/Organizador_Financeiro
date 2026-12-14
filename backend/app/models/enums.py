@@ -52,10 +52,9 @@ class CategorizationStatus(StrEnum):
 class CategorySource(StrEnum):
     """Responde "quem decidiu a categoria?".
 
-    Eixo separado de `CategorizationStatus` de propósito: é o que permite medir
-    se a categorização nativa da Pluggy basta (Fase 2) e comparar o acerto do LLM
-    contra a correção manual (Fase 4). Com um campo só, essa medição exigiria
-    migração de dados depois.
+    Eixo separado de `CategorizationStatus` de propósito: é o que permite medir o
+    acerto da categorização da Pluggy contra a correção manual. Com um campo só,
+    essa medição exigiria migração de dados depois.
 
     `MANUAL` tem peso especial: o upsert do sync nunca sobrescreve a categoria de
     uma linha marcada assim.
@@ -64,6 +63,8 @@ class CategorySource(StrEnum):
     PLUGGY = "PLUGGY"
     RULE = "RULE"
     EMBEDDING = "EMBEDDING"  # reservado para a pipeline híbrida
+    # Decisões anteriores a dez/2026, quando o LLM local foi removido. Ficam no
+    # banco como histórico; nenhum caminho novo grava este valor.
     LLM = "LLM"
     MANUAL = "MANUAL"
 

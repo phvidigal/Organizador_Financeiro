@@ -6,7 +6,7 @@ e esta é a única parte que fala com o event loop.
 
 O lock é **por tenant**, não por conexão bancária: a fila é a tabela inteira do
 tenant, e duas execuções simultâneas categorizariam as mesmas linhas duas vezes —
-inofensivo para o banco (a última escrita vence) e caro na GPU.
+inofensivo para o banco (a última escrita vence), mas sem sentido.
 
 Limitação conhecida, igual à do sync: o lock vive na memória do processo. Com
 `uvicorn --workers > 1` ele deixa de valer. O compose roda um worker.
@@ -17,7 +17,6 @@ import logging
 import uuid
 
 from app.core.tenancy import TenantSessionScope, tenant_session
-from app.services.categorization.client import OllamaClient
 from app.services.categorization.job import CategorizationOutcome, categorize_pending
 
 logger = logging.getLogger(__name__)
@@ -45,7 +44,6 @@ def last_outcome(tenant_id: uuid.UUID) -> CategorizationOutcome | None:
 def schedule_categorization(
     *,
     tenant_id: uuid.UUID,
-    client: OllamaClient,
     session_scope: TenantSessionScope = tenant_session,
     limit: int | None = None,
 ) -> bool:
@@ -56,7 +54,6 @@ def schedule_categorization(
     task = asyncio.create_task(
         categorize_pending(
             tenant_id=tenant_id,
-            client=client,
             session_scope=session_scope,
             limit=limit,
         ),

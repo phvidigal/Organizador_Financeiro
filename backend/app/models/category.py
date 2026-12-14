@@ -58,7 +58,7 @@ class Category(Base, TimestampMixin, SoftDeleteMixin):
     # tudo sob "Receitas" é INCOME, o resto é EXPENSE.
     #
     # É daqui que a transação herda o `kind` ao ser categorizada. Sem isso, cada
-    # camada da pipeline (regra, LLM, correção manual) teria de lembrar de ajustar
+    # camada da pipeline (regra, Pluggy, correção manual) teria de lembrar de ajustar
     # o `kind` junto — e a que esquecesse deixaria um Pix contando como gasto.
     kind: Mapped[str] = mapped_column(
         Enum(TransactionKind, native_enum=False, length=16, name="transaction_kind"),

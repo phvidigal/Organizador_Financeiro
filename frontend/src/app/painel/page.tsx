@@ -6,8 +6,8 @@
 // próprias sai até do bloco de transferências e vira uma nota. O cliente só formata,
 // e a única conta que faz é a proporção de cada categoria para desenhar a barra.
 //
-// **O número provisório é declarado, não escondido.** Linha que ainda espera o LLM
-// ou a revisão entra no total com o `kind` que tem — tirá-la esconderia gasto real
+// **O número provisório é declarado, não escondido.** Linha que ainda espera a
+// categorização ou a revisão entra no total com o `kind` que tem — tirá-la esconderia gasto real
 // —, e a tela diz quanto do total ela representa. É o que impede um "gastei R$ X"
 // de parecer certo quando metade dele é palpite.
 
@@ -28,8 +28,8 @@ import {
   type Money,
   type MonthlySeries,
   type RootTotal,
-  serverFetch,
 } from "@/lib/api";
+import { serverFetch } from "@/lib/server";
 import { capitalizar, deslocar, nomeDoMes, type Periodo, periodo } from "@/lib/periodo";
 
 export const metadata: Metadata = { title: "Painel" };
@@ -190,7 +190,7 @@ export default async function PainelPage({
                     · <Link href="/revisao">{needs_review} aguardando você na revisão</Link>
                   </>
                 )}
-                {pending > 0 && <> · {pending} na fila do LLM</>}
+                {pending > 0 && <> · {pending} a categorizar</>}
                 {failed > 0 && <> · {failed} com falha</>}. Já estão nos totais, com valor e
                 natureza provisórios — até a categorização, uma transferência conta como
                 gasto.

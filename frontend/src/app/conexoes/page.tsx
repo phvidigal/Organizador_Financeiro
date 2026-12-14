@@ -14,9 +14,9 @@ import {
   daysUntil,
   formatDate,
   formatMoney,
-  serverFetch,
   type SyncStatus,
 } from "@/lib/api";
+import { serverFetch } from "@/lib/server";
 
 import { AdoptItemForm } from "./adopt-item-form";
 import { SyncButton } from "./sync-button";

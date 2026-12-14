@@ -1,12 +1,12 @@
 // Extrato completo, com correção de categoria por linha.
 //
 // Não é o dashboard: aqui não há soma nem gráfico de propósito, porque enquanto
-// houver transação na fila do LLM as transferências ainda contam como receita e
+// houver transação na fila as transferências ainda contam como receita e
 // despesa (ver a invariante do `kind` no CLAUDE.md), e um total nesta tela seria um
 // número errado com cara de certo.
 //
-// A edição por linha existe porque a fila de `/revisao` **não** pega tudo: um erro
-// do LLM com confiança 0,95 e concordância com a Pluggy passa direto e nunca é
+// A edição por linha existe porque a fila de `/revisao` **não** pega tudo: um
+// palpite errado da Pluggy que tem tradução no de/para passa direto e nunca é
 // perguntado. Sem um caminho de correção aqui, ele ficaria sem conserto. O editor
 // fica fechado até alguém pedir (`RowEditor`) — o extrato é, quase sempre, leitura.
 //
@@ -31,10 +31,10 @@ import {
   KIND_LABEL,
   type Page,
   RULE_APPLIED_PARAM,
-  serverFetch,
   SOURCE_LABEL,
   type Transaction,
 } from "@/lib/api";
+import { serverFetch } from "@/lib/server";
 import { capitalizar, deslocar, mesCorrente, nomeDoDia, nomeDoMes, periodo } from "@/lib/periodo";
 
 export const metadata: Metadata = { title: "Transações" };
@@ -87,7 +87,7 @@ const NATUREZAS: { valor: Kind | ""; rotulo: string }[] = [
 const SITUACOES = [
   { valor: "", rotulo: "qualquer situação" },
   { valor: "NEEDS_REVIEW", rotulo: "na revisão" },
-  { valor: "PENDING", rotulo: "na fila do LLM" },
+  { valor: "PENDING", rotulo: "a categorizar" },
   { valor: "FAILED", rotulo: "com falha" },
 ];
 

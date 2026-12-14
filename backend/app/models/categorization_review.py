@@ -1,21 +1,21 @@
 """Registro append-only de cada correção manual de categorização.
 
 Existe porque a correção **destrói o dado que ela produz**. Gravar
-`category_source = 'MANUAL'` sobrescreve `category_id` e `category_confidence`, e
-com eles some o par que a Fase 3 deixou explicitamente pendente: *"se `0.450` erra
-mais que `0.950`, só as correções `MANUAL` dirão"* (`docs/fases-3-5.md`).
+`category_source = 'MANUAL'` sobrescreve `category_id`, e depois disso não dá nem
+para saber se o titular **confirmou** o palpite automático ou o **corrigiu** —
+que é exatamente a distinção a ser medida. Esta tabela guarda o estado anterior
+antes de cada gravação, então a medição do acerto da Pluggy vira uma consulta:
 
-Depois de sobrescrever não dá nem para saber se o titular **confirmou** a escolha
-do LLM ou a **corrigiu** — que é exatamente a distinção a ser medida. Esta tabela
-guarda o estado anterior antes de cada gravação, então a medição vira uma consulta:
+    SELECT previous_category_id = new_category_id AS acertou
+    FROM categorization_reviews
+    WHERE previous_source = 'PLUGGY';
 
-    SELECT previous_confidence,
-           previous_category_id = new_category_id AS acertou
-    FROM categorization_reviews;
+Até dez/2026 a categoria vinha de um LLM, e `previous_confidence` guarda a
+confiança que ele declarava; nas linhas posteriores, é NULL.
 
-É também o insumo natural da pipeline híbrida (`regra → embedding → LLM`) da Fase
-5: uma regra aprendida sai de "descrição X foi corrigida para categoria Y", e isso
-é uma linha daqui, não uma coluna de `transactions`.
+É também o insumo natural de novas regras: uma regra aprendida sai de "descrição X
+foi corrigida para categoria Y", e isso é uma linha daqui, não uma coluna de
+`transactions`.
 
 **Append-only por privilégio, não por convenção.** A migration concede
 `SELECT, INSERT, DELETE` ao `app_user` e omite `UPDATE`: um caminho de código que
@@ -54,8 +54,8 @@ class CategorizationReview(Base):
 
     # --- Estado anterior -----------------------------------------------------
     #
-    # Tudo nulo é possível e legítimo: é o caso da transação que nunca passou pelo
-    # LLM (`PENDING`) e foi categorizada direto pelo titular no extrato.
+    # Tudo nulo é possível e legítimo: é o caso da transação que ainda estava na
+    # fila (`PENDING`) e foi categorizada direto pelo titular no extrato.
     #
     # `ON DELETE SET NULL` na categoria anterior, e não CASCADE: apagar uma
     # categoria não pode apagar a evidência de que ela foi escolhida um dia — seria
@@ -81,9 +81,8 @@ class CategorizationReview(Base):
         Enum(CategorizationStatus, native_enum=False, length=24, name="previous_status"),
         nullable=True,
     )
-    # A confiança **crua** do modelo, na escala em que ele a declarou. É a coluna
-    # que responde à pergunta da calibração; `transactions.category_confidence` é
-    # zerada na correção justamente porque o número passa a morar aqui.
+    # A confiança crua que o LLM declarava, nas decisões anteriores a dez/2026,
+    # quando ele foi removido. NULL para o que a Pluggy ou uma regra decidiu.
     previous_confidence: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True)
 
     # --- Resposta do titular -------------------------------------------------

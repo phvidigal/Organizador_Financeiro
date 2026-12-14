@@ -2,17 +2,17 @@
 
 // O controle que produz `category_source = 'MANUAL'`.
 //
-// É a peça mais importante da Fase 4, e não por UX: é a única do sistema que gera
-// a régua com que o acerto do LLM é medido, a base da pipeline de regras e a
-// resposta às perguntas que o modelo faz baixando a confiança. Atrito aqui custa o
-// dado de que as Fases 4 e 5 dependem — daí os dois botões.
+// É a peça mais importante da Fase 4, e não por UX: é a única do sistema que mede
+// o acerto da categorização da Pluggy, alimenta as regras e responde às perguntas
+// da revisão. Atrito aqui custa o dado de que as regras dependem — daí os dois
+// botões.
 //
-// **"Confirmar" não é enfeite.** Aceitar a sugestão do LLM também grava MANUAL, e
-// também vira linha de `categorization_reviews`. Sem isso, só as discordâncias
-// seriam registradas, e a taxa de acerto teria numerador sem denominador.
+// **"Confirmar" não é enfeite.** Aceitar a sugestão também grava MANUAL, e também
+// vira linha de `categorization_reviews`. Sem isso, só as discordâncias seriam
+// registradas, e a taxa de acerto teria numerador sem denominador.
 //
 // **"Sempre categorizar assim"** fecha o laço: a resposta vira uma regra, aplicada
-// na hora ao que o LLM decidiu e ao que está na fila, e o mesmo trecho não é mais
+// na hora ao que a Pluggy decidiu e ao que está na fila, e o mesmo trecho não é mais
 // perguntado. O trecho vem sugerido pelo backend e é editável — quem sabe o que
 // se repete no próximo Pix é o titular.
 
@@ -183,7 +183,7 @@ export function CategoryPicker({
           className="rule-option"
           title={
             ruleAllowed
-              ? "Cria uma regra: os lançamentos com este trecho recebem esta categoria, sem passar pelo LLM"
+              ? "Cria uma regra: os lançamentos com este trecho recebem esta categoria, por cima do que a Pluggy disser"
               : "A regra herda a natureza da categoria — desfaça a troca de natureza para criar uma"
           }
         >

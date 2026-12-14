@@ -102,7 +102,7 @@ class Transaction(Base, TimestampMixin, SoftDeleteMixin):
     posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # --- Descrição -----------------------------------------------------------
-    # `description_raw` é imutável: é o insumo do LLM e da futura base de regras.
+    # `description_raw` é imutável: é o insumo das regras do titular.
     # `description_clean` é derivada (sem ruído tipo "COMPRA CARTAO 1234").
     description_raw: Mapped[str] = mapped_column(Text, nullable=False)
     description_clean: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -122,9 +122,10 @@ class Transaction(Base, TimestampMixin, SoftDeleteMixin):
     pluggy_category_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
     # Dois eixos ortogonais, não um campo só:
-    #   categorization_status -> "já processei?"  (fila do job da Fase 3)
-    #   category_source       -> "quem decidiu?"  (Pluggy, regra, LLM, humano)
-    # Com um campo único seria impossível responder "quantas o LLM acertou?" sem
+    #   categorization_status -> "já processei?"  (fila do job de categorização)
+    #   category_source       -> "quem decidiu?"  (Pluggy, regra, humano; LLM até
+    #                                              dez/2026)
+    # Com um campo único seria impossível responder "quantas a Pluggy acertou?" sem
     # migração de dados depois.
     categorization_status: Mapped[str] = mapped_column(
         Enum(

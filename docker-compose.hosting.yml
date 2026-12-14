@@ -1,0 +1,51 @@
+# Sobreposição para hospedar o app fora do PC — um servidor que fica ligado, com
+# HTTPS. Passo a passo em docs/deploy.md.
+#
+# Não é aplicada sozinha. No servidor, ponha no `.env`:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.hosting.yml
+#
+# O que muda em relação ao compose de casa:
+#
+# * um Caddy na frente, com HTTPS automático, publicando 80 e 443 — as únicas
+#   portas abertas para fora. Frontend e backend continuam só em 127.0.0.1;
+# * o backend sem `--reload` e em `ENVIRONMENT=production`;
+# * `restart: unless-stopped` em tudo: o app volta sozinho depois de um reboot.
+#
+# O backend recusa subir com PUBLIC_HOSTS sem login e sem
+# SESSION_COOKIE_SECURE=true (ver `Settings._public_access_needs_login`).
+
+services:
+  db:
+    restart: unless-stopped
+
+  backend:
+    restart: unless-stopped
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    environment:
+      ENVIRONMENT: production
+
+  frontend:
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOSTS: ${PUBLIC_HOSTS:?defina PUBLIC_HOSTS no .env (ver docs/deploy.md)}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificados e chaves da conta ACME. Sem volume, cada recriação pediria
+      # certificado novo e esbarraria no limite semanal do Let's Encrypt.
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -9,9 +9,14 @@
 // Os avisos daqui são os que valem para qualquer tela: conexão com o
 // consentimento perto de expirar (depois, a coleta só para — ninguém avisa) e
 // conexão em erro.
+//
+// Com o login ligado e sem sessão (a própria tela de login), mostra só a marca:
+// nem links que levariam de volta ao login, nem contagens que o backend recusaria.
+// Por isso as chamadas daqui não redirecionam no 401 — `/login` também tem barra.
 
 import Link from "next/link";
 
+import { LogoutButton } from "@/components/logout-button";
 import { NavLinks } from "@/components/nav-links";
 import {
   type BankConnection,
@@ -19,15 +24,29 @@ import {
   CONSENT_WARNING_DAYS,
   daysUntil,
   formatDate,
-  serverFetch,
 } from "@/lib/api";
+import { getSession, serverFetch } from "@/lib/server";
 
 const BROKEN = new Set(["LOGIN_ERROR", "OUTDATED", "ERROR", "WAITING_USER_INPUT"]);
 
 export async function Nav() {
+  const session = await getSession();
+  const locked = session !== null && session.auth_enabled && !session.authenticated;
+  if (locked) {
+    return (
+      <header className="topbar">
+        <div className="topbar-inner">
+          <Brand />
+        </div>
+      </header>
+    );
+  }
+
   const [status, connections] = await Promise.all([
-    serverFetch<CategorizationStatusRead>("/categorization/status"),
-    serverFetch<BankConnection[]>("/connections"),
+    serverFetch<CategorizationStatusRead>("/categorization/status", {
+      onUnauthorized: "return",
+    }),
+    serverFetch<BankConnection[]>("/connections", { onUnauthorized: "return" }),
   ]);
   const reviewCount = status.ok ? status.data.queue.needs_review : null;
 
@@ -59,13 +78,9 @@ export async function Nav() {
     <>
       <header className="topbar">
         <div className="topbar-inner">
-          <Link className="brand" href="/painel" aria-label="Organizador Financeiro — painel">
-            <span className="brand-mark" aria-hidden="true">
-              R$
-            </span>
-            <span className="brand-name">Organizador</span>
-          </Link>
+          <Brand />
           <NavLinks reviewCount={reviewCount} />
+          {session?.auth_enabled && <LogoutButton />}
         </div>
       </header>
       {avisos.length > 0 && (
@@ -83,5 +98,16 @@ export async function Nav() {
         </div>
       )}
     </>
+  );
+}
+
+function Brand() {
+  return (
+    <Link className="brand" href="/painel" aria-label="Organizador Financeiro — painel">
+      <span className="brand-mark" aria-hidden="true">
+        R$
+      </span>
+      <span className="brand-name">Organizador</span>
+    </Link>
   );
 }

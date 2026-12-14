@@ -1,0 +1,127 @@
+# Integração contínua: o que se rodava à mão antes de cada merge.
+#
+# Backend: lint, lock conferido contra os requirements, migrations sem divergência
+# com os modelos (invariante 5 do CLAUDE.md) e a suíte inteira contra um Postgres
+# de verdade — o RLS só é testado com a conexão `app_user`, que precisa existir.
+# Frontend: typecheck e build de produção.
+#
+# As actions são fixadas por SHA de commit, não por tag: uma tag pode ser movida
+# para outro código depois de publicada, um SHA não. O comentário diz a versão.
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: finance
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d finance"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # As mesmas duas identidades do compose: `app_user` sujeito ao RLS para a
+      # aplicação, o owner para migrations e para montar o banco de teste.
+      DATABASE_URL: postgresql+asyncpg://app_user:app_user@localhost:5432/finance
+      ALEMBIC_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/finance
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/finance_test
+      TEST_APP_DATABASE_URL: postgresql+asyncpg://app_user:app_user@localhost:5432/finance_test
+      APP_DB_USER: app_user
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Dependências (do lock, com hash)
+        run: pip install --require-hashes -r requirements-dev.lock
+
+      - name: O lock corresponde aos requirements
+        # Refaz a resolução com o mesmo comando do cabeçalho do lock (inclusive o
+        # `--exclude-newer`, que a torna reprodutível) e compara. Mudou um
+        # requirements sem regerar o lock? Falha aqui.
+        run: |
+          pip install uv==0.13.15
+          cmd=$(sed -n '2s/^#    //p' requirements-dev.lock | sed 's/ -o requirements-dev.lock$//')
+          $cmd --no-header --quiet -o "$RUNNER_TEMP/lock.txt"
+          tail -n +3 requirements-dev.lock | diff - "$RUNNER_TEMP/lock.txt"
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Role da aplicação
+        # No compose quem cria é `infra/postgres/init/01-app-role.sh`, que só roda
+        # no primeiro boot do container; aqui o serviço não monta o script.
+        run: |
+          psql -h localhost -U postgres -d finance -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE app_user LOGIN PASSWORD 'app_user' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+          GRANT CONNECT ON DATABASE finance TO app_user;
+          GRANT USAGE ON SCHEMA public TO app_user;
+          SQL
+
+      - name: Migrations sobem e batem com os modelos
+        run: |
+          alembic upgrade head
+          alembic check
+
+      - name: Testes
+        run: pytest -q
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Dependências
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build de produção
+        run: npm run build
+
+      - name: Vulnerabilidade crítica em dependência de runtime
+        run: npm audit --omit=dev --audit-level=critical

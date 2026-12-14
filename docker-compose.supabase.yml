@@ -1,0 +1,16 @@
+# Backend do PC conectado ao banco no Supabase, e não ao Postgres local.
+#
+# Liga-se acrescentando este arquivo ao COMPOSE_FILE do .env (ver docs/supabase.md):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.supabase.yml
+# (no Windows, separado por `;`). O Postgres local continua subindo: é a cópia de
+# segurança até o Supabase provar que serve, e é onde a suíte de testes roda — as
+# variáveis TEST_* não mudam, então `pytest` nunca toca o banco do Supabase.
+
+services:
+  backend:
+    environment:
+      # Pooler em modo transação (porta 6543), como `app_user.<ref do projeto>`.
+      DATABASE_URL: ${SUPABASE_DATABASE_URL:?defina SUPABASE_DATABASE_URL no .env}
+      DATABASE_TRANSACTION_POOLER: "true"
+      # Migrations como `postgres.<ref>`, pelo pooler em modo sessão (porta 5432).
+      ALEMBIC_DATABASE_URL: ${SUPABASE_ALEMBIC_DATABASE_URL:?defina SUPABASE_ALEMBIC_DATABASE_URL no .env}

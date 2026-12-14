@@ -1,0 +1,62 @@
+# Tenta criar a VM Arm Always Free da Oracle (A1, 2 OCPU / 12 GB) até conseguir.
+#
+# Só roda com a variável de repositório OCI_LAUNCH_ENABLED = true; sem ela, cada
+# horário vira um job pulado, sem falha e sem e-mail. Quando a máquina existe, o
+# próprio workflow se desliga. Passo a passo em docs/oracle-a1.md.
+#
+# O log de workflow de repositório público é público. O script nunca imprime o
+# que vem da Oracle; não acrescente `set -x`, `env` nem debug aqui.
+
+name: Oracle A1
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oracle-a1
+  cancel-in-progress: false
+
+jobs:
+  launch:
+    if: vars.OCI_LAUNCH_ENABLED == 'true' && github.repository == 'phvidigal/Organizador_Financeiro'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # para o workflow se desligar depois de criar a máquina
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Instalar o SDK da Oracle, com o lock de hashes
+        run: pip install --quiet --require-hashes --only-binary ":all:" -r infra/oracle/requirements.lock
+
+      - name: Tentar criar a máquina
+        id: launch
+        env:
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_COMPARTMENT_OCID: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
+          OCI_IMAGE_OCID: ${{ secrets.OCI_IMAGE_OCID }}
+          OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+        run: python infra/oracle/launch_a1.py
+
+      - name: Desligar este workflow
+        if: steps.launch.outputs.done == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/oracle-a1.yml/disable" --silent

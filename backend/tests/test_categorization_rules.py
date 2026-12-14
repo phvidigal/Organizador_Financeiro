@@ -1,12 +1,12 @@
 """O passo de regras do job — evidência de conta própria e regras do titular.
 
 Contra o banco e sob `app_tenant_session` (RLS ativo), pelo mesmo motivo de
-`test_categorization_job.py`. O Ollama é um dublê que **conta as chamadas**: o que
-estas regras decidem não pode gastar GPU, e um teste que só olhasse o resultado
-gravado não pegaria um passo de regras que rodasse depois do LLM.
+`test_categorization_job.py`. As linhas trazem um palpite da Pluggy que **perderia**
+para a regra; `outcome.processed` conta o que a Pluggy decidiu, e é ele que prova
+que o passo de regras rodou antes — olhar só o resultado gravado não pegaria a
+ordem errada.
 """
 
-import json
 import uuid
 from datetime import date
 from decimal import Decimal
@@ -55,23 +55,16 @@ async def taxonomy_a(admin_session, tenants):
         )
     await admin_session.commit()
 
-
-class CountingOllama:
-    """Responde sempre a mesma categoria e conta quantas vezes foi chamado."""
-
-    model = "fake-model"
-
-    def __init__(self, category: str = "Receitas > Outras receitas", confidence: float = 0.95):
-        self._answer = json.dumps({"category": category, "confidence": confidence})
-        self.prompts: list[str] = []
-
-    async def chat(self, *, messages, format_schema):
-        self.prompts.append(messages[1]["content"])
-        return self._answer
+# Palpite da Pluggy que o de/para traduz para "Receitas > Outras receitas".
+PLUGGY_OTHER_INCOME = "Non-recurring income"
 
 
 async def seed(app_tenant_session, tenant, account, specs) -> None:
-    """Pela ingestão, como o sync grava. `specs`: (external_id, descrição, valor, flag)."""
+    """Pela ingestão, como o sync grava.
+
+    `specs`: (external_id, descrição, valor, flag de contraparte). Toda linha leva o
+    mesmo palpite da Pluggy, que só vale para o que nenhuma regra decidir.
+    """
     async with app_tenant_session(tenant) as session:
         await upsert_external_transactions(
             session,
@@ -87,6 +80,7 @@ async def seed(app_tenant_session, tenant, account, specs) -> None:
                     "description_raw": description,
                     "categorization_status": "PENDING",
                     "counterparty_is_holder": is_holder,
+                    "pluggy_category_name": PLUGGY_OTHER_INCOME,
                 }
                 for external_id, description, amount, is_holder in specs
             ],
@@ -107,10 +101,8 @@ async def row(app_tenant_session, tenant, external_id):
         ).one()
 
 
-async def run(app_tenant_session, tenant, client):
-    return await categorize_pending(
-        tenant_id=tenant, client=client, session_scope=app_tenant_session
-    )
+async def run(app_tenant_session, tenant):
+    return await categorize_pending(tenant_id=tenant, session_scope=app_tenant_session)
 
 
 # ---------------------------------------------------------------------------
@@ -118,7 +110,7 @@ async def run(app_tenant_session, tenant, client):
 # ---------------------------------------------------------------------------
 
 
-async def test_evidence_decides_own_transfer_without_calling_the_llm(
+async def test_evidence_decides_own_transfer_before_the_pluggy(
     tenants, account_a, taxonomy_a, app_tenant_session
 ) -> None:
     tenant_a, _ = tenants
@@ -128,28 +120,26 @@ async def test_evidence_decides_own_transfer_without_calling_the_llm(
         account_a,
         [("own", "PIX RECEBIDO FULANO DE TAL", Decimal("500.00"), True)],
     )
-    client = CountingOllama()
-
-    outcome = await run(app_tenant_session, tenant_a, client)
+    outcome = await run(app_tenant_session, tenant_a)
 
     assert outcome.status == "SUCCESS", outcome.error
     assert outcome.by_rule == 1
-    assert client.prompts == []
+    assert outcome.processed == 0
     category_id, source, status, kind, rule_id, confidence = await row(
         app_tenant_session, tenant_a, "own"
     )
     assert (category_id, source, status, kind) == (CONTA_PROPRIA, "RULE", "CATEGORIZED", "TRANSFER")
-    # NULL = a regra embutida, não uma de `category_rules`. Sem confiança: regra não
-    # se autoavalia.
+    # NULL = a regra embutida, não uma de `category_rules`.
     assert rule_id is None
     assert confidence is None
 
 
-async def test_evidence_overrides_the_llm_but_never_manual(
+async def test_evidence_overrides_automatic_decisions_but_never_manual(
     tenants, account_a, taxonomy_a, admin_session, app_tenant_session
 ) -> None:
-    """O Pix do próprio titular que o LLM mandou para Receitas antes de a evidência
-    existir é corrigido; o que o titular respondeu à mão, não."""
+    """O Pix do próprio titular que a Pluggy (ou o LLM, antes de dez/2026) mandou
+    para Receitas antes de a evidência existir é corrigido; o que o titular
+    respondeu à mão, não."""
     tenant_a, _ = tenants
     await seed(
         app_tenant_session,
@@ -157,10 +147,11 @@ async def test_evidence_overrides_the_llm_but_never_manual(
         account_a,
         [
             ("llm", "PIX RECEBIDO FULANO", Decimal("300.00"), True),
+            ("pluggy", "PIX RECEBIDO FULANO", Decimal("250.00"), True),
             ("manual", "PIX RECEBIDO FULANO", Decimal("200.00"), True),
         ],
     )
-    for external_id, source in (("llm", "LLM"), ("manual", "MANUAL")):
+    for external_id, source in (("llm", "LLM"), ("pluggy", "PLUGGY"), ("manual", "MANUAL")):
         await admin_session.execute(
             text(
                 "UPDATE transactions SET category_id = :c, category_source = :s, "
@@ -171,14 +162,15 @@ async def test_evidence_overrides_the_llm_but_never_manual(
         )
     await admin_session.commit()
 
-    await run(app_tenant_session, tenant_a, CountingOllama())
+    await run(app_tenant_session, tenant_a)
 
-    assert (await row(app_tenant_session, tenant_a, "llm"))[:4] == (
-        CONTA_PROPRIA,
-        "RULE",
-        "CATEGORIZED",
-        "TRANSFER",
-    )
+    for external_id in ("llm", "pluggy"):
+        assert (await row(app_tenant_session, tenant_a, external_id))[:4] == (
+            CONTA_PROPRIA,
+            "RULE",
+            "CATEGORIZED",
+            "TRANSFER",
+        )
     assert (await row(app_tenant_session, tenant_a, "manual"))[:4] == (
         OUTRAS_RECEITAS,
         "MANUAL",
@@ -187,29 +179,27 @@ async def test_evidence_overrides_the_llm_but_never_manual(
     )
 
 
-async def test_vanished_evidence_sends_the_row_back_through_the_llm(
+async def test_vanished_evidence_sends_the_row_back_to_the_pluggy_guess(
     tenants, account_a, taxonomy_a, app_tenant_session
 ) -> None:
     """A origem corrigiu quem recebeu o Pix: a linha não pode ficar fora dos totais
-    pela evidência que deixou de existir. Volta para a fila e o LLM decide na mesma
-    execução."""
+    pela evidência que deixou de existir. Volta para a fila e o palpite da Pluggy
+    decide na mesma execução."""
     tenant_a, _ = tenants
     spec = ("pix", "PIX RECEBIDO", Decimal("120.00"))
     await seed(app_tenant_session, tenant_a, account_a, [(*spec, True)])
-    await run(app_tenant_session, tenant_a, CountingOllama())
+    await run(app_tenant_session, tenant_a)
 
     # Re-sync com a contraparte corrigida. O upsert preserva a decisão (já tem
     # `category_source`) e atualiza só o flag.
     await seed(app_tenant_session, tenant_a, account_a, [(*spec, False)])
-    client = CountingOllama()
-    outcome = await run(app_tenant_session, tenant_a, client)
+    outcome = await run(app_tenant_session, tenant_a)
 
     assert outcome.returned_to_queue == 1
-    assert len(client.prompts) == 1
-    assert "contraparte: não é o titular" in client.prompts[0]
+    assert outcome.processed == 1
     assert (await row(app_tenant_session, tenant_a, "pix"))[:4] == (
         OUTRAS_RECEITAS,
-        "LLM",
+        "PLUGGY",
         "CATEGORIZED",
         "INCOME",
     )
@@ -239,7 +229,7 @@ async def insert_rule(admin_session, tenant, pattern, category_id, priority=100)
     return rule_id
 
 
-async def test_rule_decides_pending_rows_before_the_llm(
+async def test_rule_decides_pending_rows_before_the_pluggy(
     tenants, account_a, taxonomy_a, admin_session, app_tenant_session
 ) -> None:
     tenant_a, _ = tenants
@@ -253,14 +243,12 @@ async def test_rule_decides_pending_rows_before_the_llm(
             ("outra", "PIX RECEBIDO", Decimal("50.00"), None),
         ],
     )
-    client = CountingOllama()
-
-    outcome = await run(app_tenant_session, tenant_a, client)
+    outcome = await run(app_tenant_session, tenant_a)
 
     assert outcome.by_rule == 1
-    # Só a linha sem regra chegou ao modelo.
-    assert len(client.prompts) == 1
-    assert "PIX RECEBIDO" in client.prompts[0]
+    # Só a linha sem regra chegou ao palpite da Pluggy.
+    assert outcome.processed == 1
+    assert (await row(app_tenant_session, tenant_a, "outra"))[1] == "PLUGGY"
     category_id, source, status, kind, applied_rule, _ = await row(
         app_tenant_session, tenant_a, "padaria"
     )
@@ -280,7 +268,7 @@ async def test_rule_never_beats_the_evidence(
         [("own", "PIX RECEBIDO FULANO", Decimal("90.00"), True)],
     )
 
-    await run(app_tenant_session, tenant_a, CountingOllama())
+    await run(app_tenant_session, tenant_a)
 
     assert (await row(app_tenant_session, tenant_a, "own"))[0] == CONTA_PROPRIA
 
@@ -301,7 +289,7 @@ async def test_reset_returns_only_what_that_rule_decided(
             ("s", "SALARIO ACME", Decimal("5000.00"), None),
         ],
     )
-    await run(app_tenant_session, tenant_a, CountingOllama())
+    await run(app_tenant_session, tenant_a)
 
     async with app_tenant_session(tenant_a) as session:
         affected = await reset_rule_decisions(session, rule_id=padaria)

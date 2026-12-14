@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from alembic import command
 from alembic.config import Config
+from app.core.db import connect_args
 from app.core.tenancy import set_tenant_scope
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -112,7 +113,11 @@ async def admin_engine(migrated_database: str):
 
 @pytest.fixture(scope="session")
 async def app_engine(migrated_database: str):
-    engine = create_async_engine(APP_URL)
+    # TEST_TRANSACTION_POOLER=true quando TEST_APP_DATABASE_URL passa por um
+    # pooler em modo transação (PgBouncer, Supavisor): a suíte roda com os mesmos
+    # argumentos de conexão que a aplicação usaria lá.
+    pooler = os.environ.get("TEST_TRANSACTION_POOLER", "").lower() == "true"
+    engine = create_async_engine(APP_URL, connect_args=connect_args(pooler))
     yield engine
     await engine.dispose()
 
