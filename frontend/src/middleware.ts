@@ -1,6 +1,6 @@
 // Duas defesas que valem para toda tela, e por isso moram aqui.
 //
-// 1. Recusa request cujo `Host` não é a própria máquina.
+// 1. Recusa request cujo `Host` não é conhecido.
 //
 // É a mesma defesa do `TrustedHostMiddleware` do backend, e pelo mesmo motivo: DNS
 // rebinding. Uma página maliciosa faz o próprio domínio resolver para 127.0.0.1 e
@@ -8,9 +8,11 @@
 // o navegador é same-origin, então nada mais a impediria; o `Host`, porém, continua
 // sendo o domínio dela.
 //
-// Lista fixa e não variável de ambiente, de propósito: não há login, e abrir o app
-// para a rede tem de passar por uma mudança de código que traga a autenticação
-// junto (ver `Settings._hosts_are_local` no backend).
+// Conhecidos são os nomes locais e os de `PUBLIC_HOSTS` — a mesma variável do
+// backend, que só a aceita com login. Aqui a regra se repete por conta própria: um
+// nome público só é atendido se o backend disser que o login está ligado. Sem
+// isso, `PUBLIC_HOSTS` posto só no frontend abriria as telas (que o servidor
+// renderiza com dado do backend) a quem chegasse pela rede.
 //
 // 2. Content-Security-Policy com nonce por request.
 //
@@ -26,16 +28,39 @@ import { type NextRequest, NextResponse } from "next/server";
 
 const HOSTS_LOCAIS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+// Lida em runtime, a cada request: o standalone não a congela no build.
+function hostsPublicos(): Set<string> {
+  return new Set(
+    (process.env.PUBLIC_HOSTS ?? "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+const API_INTERNA = process.env.INTERNAL_API_URL ?? "http://backend:8000";
+
+// Só o "sim" fica guardado: desligar o login exige reiniciar o backend, e um
+// "não" guardado deixaria o app recusando o nome público depois de o login ser
+// ligado. Enquanto for "não", cada request pergunta de novo — e é recusado.
+let loginConfirmado = false;
+
+async function loginLigado(): Promise<boolean> {
+  if (loginConfirmado) return true;
+  try {
+    const res = await fetch(`${API_INTERNA}/auth/session`, { cache: "no-store" });
+    loginConfirmado = res.ok && (await res.json()).auth_enabled === true;
+  } catch {
+    // Backend fora do ar: recusa. Não há tela para mostrar de qualquer forma.
+  }
+  return loginConfirmado;
+}
+
 /** "localhost:3000" → "localhost"; "[::1]:3000" → "[::1]". */
 function semPorta(host: string): string {
   if (host.startsWith("[")) return host.slice(0, host.indexOf("]") + 1);
   return host.split(":")[0];
 }
-
-// O navegador fala direto com a API (`BROWSER_API` em `lib/api.ts`), noutra
-// porta — outra origem para a CSP. Valor embutido no build, como o do bundle.
-const ORIGEM_API = new URL(process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000")
-  .origin;
 
 const DEV = process.env.NODE_ENV === "development";
 
@@ -56,7 +81,8 @@ function csp(nonce: string): string {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
-    `connect-src 'self' ${ORIGEM_API}`,
+    // A API está no mesmo endereço (`/api`, ver `next.config.mjs`).
+    "connect-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -64,11 +90,22 @@ function csp(nonce: string): string {
   ].join("; ");
 }
 
-export function middleware(request: NextRequest) {
+export async function middleware(request: NextRequest) {
   const host = semPorta(request.headers.get("host") ?? "").toLowerCase();
   if (!HOSTS_LOCAIS.has(host)) {
-    return new NextResponse("host não autorizado", { status: 403 });
+    if (!hostsPublicos().has(host)) {
+      return new NextResponse("host não autorizado", { status: 403 });
+    }
+    if (!(await loginLigado())) {
+      return new NextResponse(
+        "acesso pela rede exige o login ligado no backend (AUTH_PASSWORD_HASH)",
+        { status: 403 },
+      );
+    }
   }
+
+  // `/api` é repassado ao backend, que responde JSON e CSV: a CSP é das telas.
+  if (request.nextUrl.pathname.startsWith("/api/")) return NextResponse.next();
 
   const politica = csp(nonceNovo());
   const headers = new Headers(request.headers);

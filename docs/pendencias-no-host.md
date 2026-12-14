@@ -317,3 +317,29 @@ conferido, e o frontend sobe com o Next 15.5.29 e uma Content-Security-Policy.
    hidratação — botões que não respondem, editor que não abre.
 3. Na máquina de desenvolvimento, `next dev` também carrega a CSP (com
    `unsafe-eval`, que o hot reload exige); conferir que ele continua recarregando.
+
+## 9. Login, proxy `/api` e coleta agendada
+
+**Quando:** junto com os itens 7 e 8 — mesmo PR. O `up -d --build` de lá cobre.
+**Sem migration nova.** Nada muda no uso em casa: o login vem **desligado**.
+
+O que muda por baixo:
+
+- **O navegador não fala mais com `localhost:8000`.** As telas chamam `/api/...`
+  no próprio `localhost:3000`, e o Next repassa ao backend. A porta 8000 continua
+  aberta em `127.0.0.1` para `curl` e `/docs`. `NEXT_PUBLIC_API_URL` saiu: se
+  estiver no `.env`, pode apagar (é ignorada).
+- **`/login`** existe, mas com o login desligado só diz isso.
+
+**Conferir:**
+
+1. Abrir <http://localhost:3000>, corrigir uma categoria em `/revisao` e
+   disparar um sync em `/conexoes`: é o caminho novo (`/api`) gravando.
+2. Exportar o CSV em `/transacoes` — também passa pelo `/api` agora.
+3. Opcional, para ver o login funcionando em casa antes de hospedar: gere o hash
+   (`docker compose exec backend python -m app.scripts.hash_password`), ponha
+   `AUTH_PASSWORD_HASH` e `AUTH_SECRET_KEY` no `.env`,
+   `docker compose up -d --force-recreate backend`, e o app passa a pedir senha.
+   Para desligar, apague as duas e recrie de novo.
+
+Hospedar fora do PC é outro roteiro, sem pressa: [`docs/deploy.md`](deploy.md).

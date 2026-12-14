@@ -1,0 +1,20 @@
+# Proxy reverso com HTTPS para o app hospedado (docker-compose.hosting.yml).
+#
+# O Caddy pede e renova o certificado sozinho (Let's Encrypt) para o nome em
+# PUBLIC_HOSTS, desde que o DNS desse nome aponte para o servidor e as portas 80 e
+# 443 estejam abertas. Vários nomes: separados por vírgula na variável.
+#
+# Só o frontend é exposto. O backend é alcançado pelo proxy `/api` do Next, dentro
+# da rede do compose; o banco, por nada de fora.
+
+{$PUBLIC_HOSTS} {
+	encode zstd gzip
+
+	# O navegador passa a recusar http:// para este nome por um ano: o cookie de
+	# sessão nunca viaja em texto claro, nem num primeiro acesso digitado sem https.
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Repassa o `Host` como veio: é ele que o `middleware.ts` confere contra
+	# PUBLIC_HOSTS.
+	reverse_proxy frontend:3000
+}

@@ -24,10 +24,10 @@ CMD ["npm", "run", "dev"]
 # --- build ----------------------------------------------------------------------
 FROM deps AS build
 COPY . .
-# `NEXT_PUBLIC_*` é embutido no bundle **no build**, não lido em runtime: trocar a
-# URL da API exige rebuild. Nunca ponha segredo aqui — vai para o navegador.
-ARG NEXT_PUBLIC_API_URL=http://localhost:8000
-ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+# Destino do proxy `/api` (`rewrites` em `next.config.mjs`), lido **no build**:
+# trocar exige rebuild. O padrão é o nome do serviço no compose.
+ARG INTERNAL_API_URL=http://backend:8000
+ENV INTERNAL_API_URL=${INTERNAL_API_URL}
 RUN npm run build
 
 # --- produção -------------------------------------------------------------------

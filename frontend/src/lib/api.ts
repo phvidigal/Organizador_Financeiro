@@ -1,16 +1,14 @@
 // Cliente da API e tipos espelhando os schemas do backend.
 //
-// Duas URLs, de propósito:
+// Dois caminhos até o backend, de propósito:
 //
-// * `INTERNAL_API_URL` (http://backend:8000) — Server Components, dentro da rede
-//   do compose. Não passa por CORS e não expõe nada ao bundle.
-// * `NEXT_PUBLIC_API_URL` (http://localhost:8000) — o que o navegador alcança.
-//   Vai para o bundle, então nunca pode carregar segredo.
+// * Server Components: direto, pela rede do compose (`INTERNAL_API_URL`), com o
+//   cookie de sessão repassado — ver `lib/server.ts`.
+// * Navegador: `/api/...`, no **mesmo** endereço do app. O Next repassa ao backend
+//   (`rewrites` em `next.config.mjs`). O backend nunca fica exposto, o cookie de
+//   sessão vale para as duas coisas, e não há CORS no caminho.
 
-const SERVER_API = process.env.INTERNAL_API_URL ?? "http://backend:8000";
-
-export const BROWSER_API =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+export const BROWSER_API = "/api";
 
 // Dinheiro chega como **string**, sempre com duas casas. `JSON.parse` do
 // navegador transformaria número em double, e 0,10 voltaria a não ser
@@ -267,21 +265,6 @@ export type Page<T> = {
 };
 
 export type Fetched<T> = { ok: true; data: T } | { ok: false; error: string };
-
-export async function serverFetch<T>(path: string): Promise<Fetched<T>> {
-  try {
-    // `no-store`: sem isso o Next cacheia no build e a tela mostra um estado
-    // congelado em vez do atual.
-    const res = await fetch(`${SERVER_API}${path}`, { cache: "no-store" });
-    if (!res.ok) {
-      const detail = await res.text();
-      return { ok: false, error: `HTTP ${res.status} — ${detail.slice(0, 300)}` };
-    }
-    return { ok: true, data: (await res.json()) as T };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
-}
 
 const BRL = new Intl.NumberFormat("pt-BR", {
   style: "currency",

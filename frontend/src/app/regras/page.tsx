@@ -13,7 +13,8 @@ import Link from "next/link";
 
 import { BackendDown, PageHead } from "@/components/page-head";
 import { RuleToggle } from "@/components/rule-toggle";
-import { formatDate, type Rule, serverFetch } from "@/lib/api";
+import { formatDate, type Rule } from "@/lib/api";
+import { serverFetch } from "@/lib/server";
 
 export const metadata: Metadata = { title: "Regras" };
 

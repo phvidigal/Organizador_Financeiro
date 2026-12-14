@@ -28,8 +28,8 @@ import {
   type Money,
   type MonthlySeries,
   type RootTotal,
-  serverFetch,
 } from "@/lib/api";
+import { serverFetch } from "@/lib/server";
 import { capitalizar, deslocar, nomeDoMes, type Periodo, periodo } from "@/lib/periodo";
 
 export const metadata: Metadata = { title: "Painel" };

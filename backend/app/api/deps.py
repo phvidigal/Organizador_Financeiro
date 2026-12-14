@@ -43,6 +43,15 @@ def get_pluggy_client() -> PluggyClient:
     return _pluggy_singleton()
 
 
+def pluggy_client() -> PluggyClient:
+    """O mesmo singleton, fora de um request — é o que a coleta agendada usa.
+
+    Sem a checagem de credenciais: quem chama (o lifespan) já a fez, e aqui não há
+    request para devolver 503.
+    """
+    return _pluggy_singleton()
+
+
 async def close_pluggy_client() -> None:
     """Fecha o pool do cliente no shutdown. Chamado pelo lifespan."""
     if _pluggy_singleton.cache_info().currsize:

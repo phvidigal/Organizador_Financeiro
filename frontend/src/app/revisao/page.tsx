@@ -29,9 +29,9 @@ import {
   KIND_LABEL,
   type Page,
   RULE_APPLIED_PARAM,
-  serverFetch,
   type Transaction,
 } from "@/lib/api";
+import { serverFetch } from "@/lib/server";
 
 export const metadata: Metadata = { title: "Revisão" };
 

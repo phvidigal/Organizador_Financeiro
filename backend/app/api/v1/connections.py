@@ -44,7 +44,7 @@ MIN_SYNC_INTERVAL = timedelta(minutes=10)
 CATEGORIZE_AFTER_SYNC = True
 
 
-def _chain_categorization(outcome: SyncOutcome) -> None:
+def chain_categorization(outcome: SyncOutcome) -> None:
     """Gancho de pós-sync: enfileira a categorização do que acabou de entrar.
 
     Mora aqui, e não em `pluggy/runner.py`, porque é esta camada que conhece as duas
@@ -171,7 +171,7 @@ async def adopt_item(
         tenant_id=tenant_id,
         connection_id=connection.id,
         client=client,
-        on_success=_chain_categorization,
+        on_success=chain_categorization,
     )
     return connection
 
@@ -244,7 +244,7 @@ async def start_sync(
         connection_id=connection_id,
         client=client,
         full=full,
-        on_success=_chain_categorization,
+        on_success=chain_categorization,
     )
     if not started:
         # Já havia um sync desta conexão em andamento neste processo.

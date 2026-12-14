@@ -10,29 +10,43 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.auth import current_session
+from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 
-# Tenant único do MVP, criado pela migration inicial. Vira o `sub` de um JWT
-# quando a autenticação entrar (Fase 2).
+# Tenant único do MVP, criado pela migration inicial. É o tenant da sessão que o
+# login emite (`app/api/v1/auth.py`).
 DEFAULT_TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 async def resolve_tenant_id(
+    request: Request,
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+    settings: Settings = Depends(get_settings),
 ) -> uuid.UUID:
     """Descobre o tenant do request.
 
-    Enquanto não há autenticação, aceita o header `X-Tenant-Id` e cai no tenant
-    padrão. Isso é conveniente para desenvolvimento e inaceitável em produção —
-    daí o bloqueio explícito abaixo, para que a lacuna não passe despercebida
-    num deploy.
+    Com login ligado, o tenant é o da sessão que o `AuthMiddleware` validou, e
+    `X-Tenant-Id` é ignorado: um header que o cliente escolhe não pode decidir de
+    quem é o extrato. Sem sessão aqui, 401 — a rota teria escapado do middleware,
+    e a falha precisa ser fechada.
+
+    Com login desligado (app só local), aceita o header e cai no tenant padrão.
+    Isso é conveniente para desenvolvimento e inaceitável em produção — daí o
+    bloqueio explícito abaixo, para que a lacuna não passe despercebida num deploy.
     """
-    settings = get_settings()
+    if settings.auth_enabled:
+        session = current_session(request.scope)
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sessão ausente ou expirada: entre de novo em /login.",
+            )
+        return session.tenant_id
 
     if x_tenant_id is not None:
         try:

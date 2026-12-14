@@ -11,7 +11,7 @@ import { PageHead } from "@/components/page-head";
 
 export const metadata: Metadata = { title: "Diagnóstico" };
 
-// `INTERNAL_API_URL` e não `NEXT_PUBLIC_API_URL`: este componente roda no servidor,
+// `INTERNAL_API_URL`, e não o proxy `/api`: este componente roda no servidor,
 // dentro da rede do compose, onde `localhost` seria o próprio container do frontend.
 const API_URL = process.env.INTERNAL_API_URL ?? "http://backend:8000";
 

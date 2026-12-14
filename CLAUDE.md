@@ -11,8 +11,11 @@ a da Pluggy, traduzida por um de/para. Fase 4 construída — **tela de revisão
 **painel mensal** com tendência, **extrato** com filtros e exportação CSV,
 **regras do titular** e **conta própria por evidência** —, falta conferir o
 painel contra o extrato real (ver
-[`docs/pendencias-no-host.md`](docs/pendencias-no-host.md)). O roadmap completo e
-o racional das decisões estão no [README](README.md).
+[`docs/pendencias-no-host.md`](docs/pendencias-no-host.md)). **Pronto para
+hospedar** fora do PC: login de um usuário (desligado por padrão), HTTPS por Caddy
+e coleta agendada — passo a passo em [`docs/deploy.md`](docs/deploy.md), ainda sem
+deploy feito. O roadmap completo e o racional das decisões estão no
+[README](README.md).
 
 Idioma: código e schema em inglês; comentários, docs e conteúdo de usuário em
 pt-BR. Commits em pt-BR.
@@ -143,22 +146,37 @@ Declarou `default=` num modelo? Declare `server_default=` junto, senão o
 autogenerate propõe dropar o default do banco e todo `INSERT` em SQL cru passa a
 violar `NOT NULL`.
 
-### 6. Segurança — o app não tem login, e estas camadas são o que o substitui
+### 6. Segurança — só local sem login, publicado só com login e HTTPS
 
-Quem alcança a API lê e altera o extrato inteiro. Enquanto não houver
-autenticação, quatro regras mantêm esse "quem" restrito ao titular, na própria
-máquina — e quebrar qualquer uma delas abre o extrato sem erro nenhum:
+Quem alcança a API lê e altera o extrato inteiro. O app roda de dois jeitos: **só
+local, sem login** (o padrão, na máquina do titular) ou **publicado**, com login de
+um usuário e HTTPS ([`docs/deploy.md`](docs/deploy.md)). Quebrar qualquer regra
+abaixo abre o extrato sem erro nenhum:
 
 - **Porta só em `127.0.0.1`, e o banco sem porta nenhuma** (`docker-compose.yml`).
   Sem o prefixo, o Docker publica em todas as interfaces e o Wi-Fi inteiro entra.
   O Postgres não é publicado: tudo o alcança por `db:5432`, na rede do compose.
   Publicá-lo abriria o superusuário — e no Windows ainda esbarra nas faixas de
-  porta que o Hyper-V reserva.
-- **`Host` local** (`TrustedHostMiddleware` no backend com `Settings.allowed_hosts`;
-  `frontend/src/middleware.ts` no Next). É o que barra DNS rebinding.
-  `Settings._hosts_are_local` **recusa subir** com host de fora da máquina: abrir
-  o app para a rede passa obrigatoriamente por implementar login antes. Não
-  afrouxe a trava sem trazer a autenticação junto.
+  porta que o Hyper-V reserva. Hospedado, só o Caddy publica (80 e 443).
+- **O navegador fala só com o Next.** A API chega por `/api/*`, que o Next repassa
+  a `INTERNAL_API_URL` (`rewrites` em `next.config.mjs`). O proxy troca o `Host`
+  pelo do backend e repassa `Origin` e `Cookie`.
+- **`Host` conhecido** (`TrustedHostMiddleware` com `Settings.trusted_hosts`;
+  `frontend/src/middleware.ts`). É o que barra DNS rebinding. Conhecidos são os
+  nomes locais e os de **`PUBLIC_HOSTS`** — e o backend **recusa subir** com
+  `PUBLIC_HOSTS` sem login e sem `SESSION_COOKIE_SECURE=true`
+  (`Settings._public_access_needs_login`). `ALLOWED_HOSTS` continua aceitando só
+  nomes locais (`_hosts_are_local`): abrir o app não pode ter um caminho que pule
+  aquela checagem. O `middleware.ts` repete a regra por conta própria — nome
+  público só é atendido se `GET /auth/session` disser que o login está ligado —,
+  porque pelo proxy o backend vê o próprio `Host`, não o público.
+- **Sessão** (`app/core/auth.py`), quando `AUTH_PASSWORD_HASH` e `AUTH_SECRET_KEY`
+  estão definidos. `AuthMiddleware` exige sessão em **tudo** fora de
+  `PUBLIC_PATHS` (rota nova nasce protegida); `resolve_tenant_id` tira o tenant da
+  sessão e **ignora `X-Tenant-Id`**. Cookie `HttpOnly`, `SameSite=Lax`, assinado
+  com HMAC de uma chave que deriva do segredo **e** do hash da senha — trocar
+  qualquer um revoga toda sessão; não há outra revogação. Login com trava global
+  de tentativas (`LoginThrottle`) e scrypt numa thread.
 - **Escrita de outra origem é recusada** (`app/core/security.py`). O CORS esconde
   a resposta, mas não impede a execução de um POST simples.
 - **`raw_payload` por lista de permissão** (`mappers.RAW_TRANSACTION_FIELDS`). O
@@ -166,6 +184,9 @@ máquina — e quebrar qualquer uma delas abre o extrato sem erro nenhum:
   pagou ou recebeu — não chega ao banco. Campo novo só entra por decisão
   explícita, nunca por ter aparecido na resposta. A migration `0006` limpou o
   histórico com uma cópia congelada da lista; não a edite junto.
+- **Erro de configuração não ecoa o ambiente.** `Settings` tem
+  `hide_input_in_errors=True`: o erro de um validador de modelo repetiria todas as
+  variáveis, segredos inclusive, no log do container que se recusou a subir.
 - **`counterparty_is_holder` é só o booleano.** O sync compara o documento e o
   nome da contraparte com os do titular (`taxNumber`/`owner` das contas) **em
   memória**, em `mappers.counterparty_is_holder`, e grava apenas o resultado.
@@ -179,7 +200,8 @@ máquina — e quebrar qualquer uma delas abre o extrato sem erro nenhum:
   força `dynamic`): página estática sai sem nonce e não hidrata. `style-src` aceita
   `unsafe-inline` porque as barras usam `style=""`; `script-src`, nunca.
 
-Testes: `tests/test_api_security.py`, `tests/test_config.py`,
+Testes: `tests/test_api_security.py`, `tests/test_api_auth.py`,
+`tests/test_auth_pure.py`, `tests/test_config.py`,
 `tests/test_pluggy_mappers.py`, `tests/test_pluggy_sync.py` e
 `tests/test_migrations.py`.
 
@@ -237,9 +259,13 @@ carrega TypeScript nem código-fonte).
   `node server.js`, usuário `node`) — é o que a máquina de uso roda. A máquina de
   desenvolvimento põe `COMPOSE_FILE=docker-compose.yml;docker-compose.dev.yml` no
   `.env` e ganha `next dev` com bind mount e polling. Duas consequências:
-  `NEXT_PUBLIC_API_URL` é embutido **no build** (é `build.args`, trocar exige
-  `--build`); e mudança de frontend só chega à máquina de uso com
-  `docker compose up -d --build frontend`.
+  o destino do proxy `/api` (`INTERNAL_API_URL`) é lido **no build** (é `ARG` no
+  Dockerfile); e mudança de frontend só chega à máquina de uso com
+  `docker compose up -d --build frontend`. `PUBLIC_HOSTS`, ao contrário, o
+  `middleware.ts` lê em runtime.
+- **Hospedado é uma terceira sobreposição**, `docker-compose.hosting.yml` (Caddy
+  com HTTPS, backend sem `--reload`, `restart: unless-stopped`), ligada por
+  `COMPOSE_FILE` no `.env` do servidor. Ver `docs/deploy.md`.
 - **Server Component roda em UTC.** Data e hora formatadas no servidor passam por
   `formatDate` (`lib/api.ts`), que fixa `FUSO = "America/Sao_Paulo"`; o "mês
   corrente" sai de `lib/periodo.ts`. `toLocaleString` sem `timeZone` mostra três
@@ -261,6 +287,11 @@ carrega TypeScript nem código-fonte).
   string numa coluna `date` levanta `AttributeError: 'str' object has no
   attribute 'toordinal'` — o psycopg aceitaria, o asyncpg não. Data literal
   *dentro* da string SQL funciona; como parâmetro, não.
+- **Coleta agendada** (`app/services/sync_schedule.py`), com
+  `SYNC_INTERVAL_HOURS` > 0: uma task no lifespan que reserva as conexões vencidas
+  em `last_synced_at` (`FOR UPDATE SKIP LOCKED`, como o botão) e chama o mesmo
+  `runner.schedule_sync`, com `chain_categorization` como gancho. Sem credenciais
+  da Pluggy, só loga um aviso.
 - **Mock de HTTP é `httpx.MockTransport`**, que já vem no httpx. Não adicione
   `respx` nem `pytest-httpx`: o `AsyncClient` injetável que ele exige é o mesmo
   mecanismo que o teste ponta a ponta do sync usa.
@@ -382,7 +413,7 @@ Endpoints: `POST /categorization/run` (202, `limit` opcional),
 `GET /categorization/status`, `POST /categorization/reset` (`source`, default
 `PLUGGY`; `LLM` reprocessa o histórico antigo; recusa `MANUAL`). O sync encadeia a
 categorização ao terminar em `SUCCESS` com escrita — o gancho é
-`_chain_categorization` em `app/api/v1/connections.py`, e mora lá, e não em
+`chain_categorization` em `app/api/v1/connections.py`, e mora lá, e não em
 `pluggy/runner.py`, porque aquele pacote não deve conhecer a fila.
 
 ### Limitações conhecidas
@@ -482,7 +513,9 @@ O que é fácil de quebrar sem saber:
   errado da Pluggy que tem tradução no de/para nunca entra em `NEEDS_REVIEW`, e
   sem esse caminho ficaria sem conserto.
 
-Frontend em `frontend/src/`: `lib/api.ts` (cliente, tipos, formatação),
+Frontend em `frontend/src/`: `lib/api.ts` (tipos, formatação, `BROWSER_API =
+"/api"`), `lib/server.ts` (`serverFetch` e `getSession`: só para Server Component,
+repassa o cookie de sessão e manda para `/login` no 401),
 `lib/periodo.ts` (mês corrente, deslocar, nomes de mês e dia),
 `components/category-picker.tsx` (o controle que grava, com "sempre assim com
 [trecho]"), `components/row-editor.tsx` (`EditableRow`: a linha do extrato com o
@@ -550,10 +583,11 @@ decidido e o que segue em aberto na LGPD. **Nada disso está implementado** — 
 antes de projetar algo que já tem decisão tomada, mas não comece a fase sem o
 usuário pedir.
 
-Um destaque, porque é fácil de errar sem ler: **não existe autenticação**;
-`X-Tenant-Id` é confiado cegamente e só há recusa quando
-`ENVIRONMENT=production`. O que segura isso hoje é o acesso só local — ver a
-invariante 6.
+Um destaque, porque é fácil de errar sem ler: o login é de **um** usuário, com o
+tenant padrão fixo na sessão (`DEFAULT_TENANT_ID`). Com o login desligado,
+`X-Tenant-Id` é confiado cegamente e só há recusa quando `ENVIRONMENT=production`
+— o que segura isso é o acesso só local. Vários usuários pagantes seguem fora de
+escopo (ver a invariante 6).
 
 ## Fora de escopo no MVP
 

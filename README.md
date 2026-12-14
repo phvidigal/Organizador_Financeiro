@@ -75,6 +75,10 @@ Testes:
 docker compose exec backend pytest -v
 ```
 
+**Hospedar fora do PC** — para o app continuar no ar com o computador desligado:
+[`docs/deploy.md`](docs/deploy.md) (servidor com Docker, login, HTTPS e coleta
+agendada).
+
 ## Arquitetura
 
 ```
@@ -103,12 +107,15 @@ owner numa depuração e esquecer de voltar é o cenário realista; um container
 não sobe custa dez minutos, isolamento desligado em silêncio pode levar meses
 para ser notado.
 
-**Só local, porque não há login.** Sem autenticação, quem alcança a API lê o
-extrato inteiro. As portas escutam só em `127.0.0.1`, e o banco nem é publicado
-no host; o backend e o Next recusam `Host` que não seja a própria máquina, o que
-barra DNS rebinding; escrita vinda de outra origem é recusada, o que barra CSRF. E o backend se recusa a subir se
-alguém configurar um host de rede — abrir o app para o celular passa,
-obrigatoriamente, por implementar login antes.
+**Só local sem login; publicado, só com login e HTTPS.** Quem alcança a API lê o
+extrato inteiro. Por padrão o app não pede senha e só a própria máquina o alcança:
+as portas escutam só em `127.0.0.1`, o banco nem é publicado no host, o backend e
+o Next recusam `Host` desconhecido (o que barra DNS rebinding) e escrita vinda de
+outra origem é recusada (CSRF). Para hospedar fora do PC há login de um usuário —
+senha com scrypt, sessão em cookie assinado `HttpOnly` — e o backend se recusa a
+subir com um nome público (`PUBLIC_HOSTS`) sem login e sem cookie `Secure`. O
+navegador fala só com o Next; a API passa pelo proxy `/api`. Passo a passo em
+[`docs/deploy.md`](docs/deploy.md).
 
 **Sem dado pessoal de terceiros.** A resposta da Pluggy traz nome, CPF/CNPJ e
 conta de quem mandou e recebeu cada Pix. `raw_payload` guarda a transação por
@@ -191,6 +198,10 @@ legacy/      Protótipo SQLite original, apenas como referência
         e exportação CSV (`GET /transactions/export.csv`)
   - [x] tendência dos últimos 6 meses no painel (`GET /dashboard/monthly`)
   - [x] avisos globais de consentimento perto de expirar e de conexão em erro
+- [x] **Hospedagem fora do PC** (preparada, sem deploy feito): login de um
+      usuário, proxy `/api`, HTTPS com Caddy, coleta agendada da Pluggy, CI,
+      dependências do Python travadas com hash e CSP com nonce —
+      [`docs/deploy.md`](docs/deploy.md)
 - [ ] **Fase 5** — LGPD: criptografia em repouso, retenção e registro de consentimento
 
 O contexto já levantado para as Fases 4 e 5 — decisões tomadas, questões em

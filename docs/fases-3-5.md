@@ -211,7 +211,7 @@ passado despercebida, porque não produz erro nenhum.
 🛠️ `POST /categorization/run` dispara em background e devolve 202; um segundo
 disparo enquanto há execução recebe 409 (o lock é por tenant, em memória do
 processo). O sync da Pluggy encadeia a categorização ao terminar em `SUCCESS` com
-escrita — pelo gancho `_chain_categorization` em `app/api/v1/connections.py`, e
+escrita — pelo gancho `chain_categorization` em `app/api/v1/connections.py`, e
 não dentro de `pluggy/runner.py`, para que o pacote da Pluggy siga sem saber que a
 Fase 3 existe.
 
@@ -382,11 +382,19 @@ minutos. O estado da conexão vem de `status` / `execution_status`.
 ### Padrão de chamada já estabelecido
 
 ✅ `INTERNAL_API_URL` (`http://backend:8000`) para chamadas de Server Component,
-que saem de dentro da rede do compose; `NEXT_PUBLIC_API_URL` (`localhost:8000`)
-para o que o navegador chama. Ver `frontend/src/app/page.tsx`. `NEXT_PUBLIC_*` vai
-embutido no bundle: nunca coloque segredo lá.
+que saem de dentro da rede do compose, com o cookie de sessão repassado
+(`frontend/src/lib/server.ts`). **Desde dez/2026** o navegador não fala mais com
+`localhost:8000`: chama `/api/...` no próprio endereço do app, e o Next repassa
+ao backend (`rewrites` em `next.config.mjs`). `NEXT_PUBLIC_API_URL` deixou de
+existir.
 
-### ⚠️ Não existe autenticação
+### ⚠️ Não existe autenticação *(superado em dez/2026 — ver abaixo)*
+
+> Desde dez/2026 há login de **um** usuário (`app/core/auth.py`), desligado por
+> padrão e obrigatório para publicar o app (`PUBLIC_HOSTS`). Com ele ligado, o
+> tenant vem da sessão e `X-Tenant-Id` é ignorado. O texto abaixo descreve o modo
+> só local, que continua sendo o padrão. Ver `docs/deploy.md` e a invariante 6
+> do CLAUDE.md.
 
 O tenant vem do header `X-Tenant-Id`, sem verificação, com fallback para o tenant
 padrão. `resolve_tenant_id` (`app/core/tenancy.py`) recusa o request quando

@@ -31,10 +31,10 @@ import {
   KIND_LABEL,
   type Page,
   RULE_APPLIED_PARAM,
-  serverFetch,
   SOURCE_LABEL,
   type Transaction,
 } from "@/lib/api";
+import { serverFetch } from "@/lib/server";
 import { capitalizar, deslocar, mesCorrente, nomeDoDia, nomeDoMes, periodo } from "@/lib/periodo";
 
 export const metadata: Metadata = { title: "Transações" };
