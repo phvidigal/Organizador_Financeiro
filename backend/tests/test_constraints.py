@@ -258,8 +258,8 @@ async def test_resync_requeues_transaction_without_source(
 ) -> None:
     """A contrapartida: linha sem `category_source` volta para a fila.
 
-    É o caminho de recuperação de uma transação marcada FAILED porque o Ollama
-    estava fora do ar. `store.apply_decision` deixa `category_source` NULL nesse
+    É o caminho de recuperação de uma transação marcada FAILED por um erro
+    inesperado no job. `store.apply_decision` deixa `category_source` NULL nesse
     caso exatamente para que o próximo sync a re-enfileire sozinha.
     """
     tenant_a, _ = tenants

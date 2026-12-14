@@ -1,246 +1,200 @@
-"""De/para entre a taxonomia da Pluggy e a nossa.
+"""De/para entre a taxonomia da Pluggy e a nossa — é ele que categoriza.
 
-Existe porque as duas taxonomias não se parecem: a nossa é artesanal e em pt-BR
-(`Alimentação`, `Serviços financeiros`), escrita para o dashboard da Fase 4; a da
-Pluggy é a dela. Casar por nome acertaria quase nada.
+Desde dez/2026 não há LLM: a categoria de uma transação é a que a Pluggy atribuiu
+(o modelo de machine learning deles), traduzida para a nossa taxonomia por este
+dicionário. Regras do titular e correção manual vêm por cima (ver
+`app/services/categorization/`).
 
-Preencher `categories.pluggy_category_id` é o que permite à Fase 3 comparar o
-palpite da Pluggy com a categoria escolhida pelo LLM — divergência entre duas
-fontes independentes é sinal de confiança melhor que a autoavaliação de uma só.
+Chaveado pelo `category` em inglês que vem em cada transação e fica gravado em
+`transactions.pluggy_category_name` — não pelo id numérico nem pela tradução: o id
+é estável mas ilegível numa revisão de código, e `descriptionTranslated` muda sem
+aviso.
 
-**Isto não bloqueia o sync.** `transactions.pluggy_category_id` e
-`pluggy_category_name` vêm direto do payload da transação, sem passar por aqui.
+**N:1 é permitido**, ao contrário do de/para antigo (1:1, que só servia para
+comparar palpites com os do LLM): várias categorias deles podem cair numa nossa.
+
+🔬 As chaves foram tiradas da resposta real de `GET /categories` (130 categorias).
+Só entram pares de alta confiança. Categoria da Pluggy **sem** entrada aqui não é
+adotada: a transação vai para a revisão. É o erro menos ruim — uma categoria
+faltando vira pergunta; uma mapeada errado vira um total errado que ninguém nota.
+O relatório (`check_category_map`, `POST /categories/pluggy-map`) lista o que eles
+têm e nós ainda não traduzimos.
 """
 
-import logging
-from collections import defaultdict
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.models.category import Category
 
-logger = logging.getLogger(__name__)
+# Pix: a Pluggy não distingue enviado de recebido — a direção está no sinal.
+PIX_TRANSFER = "Transfer - PIX"
+PIX_RECEIVED_LOCAL = "Receitas > Pix recebido"
+PIX_SENT_LOCAL = "Outros > Pix enviado"
 
-# Chaveado pelo `description` em inglês da Pluggy, não pelo id numérico nem pela
-# tradução: o id é estável mas ilegível numa revisão de código, e
-# `descriptionTranslated` muda sem aviso. O inglês é o meio-termo.
-#
-# 🔬 Escrito a partir da resposta real de `GET /categories` (130 categorias, duas
-# de profundidade). Só entram pares de alta confiança: uma categoria nossa sem
-# mapeamento é um dado faltando, que o relatório expõe; uma mapeada errado é um
-# dado *falso*, que ninguém notaria até conferir uma categorização na tela.
-#
-# **A relação é 1:1 por limitação do schema.** `categories.pluggy_category_id` é
-# uma coluna só, então uma categoria nossa não pode apontar para duas da Pluggy.
-# Onde a taxonomia deles é mais fina que a nossa — "Online Courses" / "University"
-# / "School" contra o nosso "Cursos e mensalidades" — a entrada fica de fora, e a
-# Fase 3 vê essa transação como "sem contraparte" em vez de "discordância". É o
-# erro menos ruim dos dois: subestimar concordância não inventa acerto.
 PLUGGY_TO_LOCAL: dict[str, str] = {
     # --- Receitas ---
     "Income": "Receitas",
-    "Salary": "Salário",
-    "Entrepreneurial activities": "Freelance / PJ",
-    "Proceeds interests and dividends": "Rendimentos e investimentos",
-    "Non-recurring income": "Outras receitas",
+    "Salary": "Receitas > Salário",
+    "Entrepreneurial activities": "Receitas > Freelance / PJ",
+    "Proceeds interests and dividends": "Receitas > Rendimentos e investimentos",
+    "Non-recurring income": "Receitas > Outras receitas",
     # --- Alimentação ---
     "Food and drinks": "Alimentação",
-    "Eating out": "Restaurantes e bares",
-    "Food delivery": "Delivery",
-    "Groceries": "Supermercado",
+    "Eating out": "Alimentação > Restaurantes e bares",
+    "Food delivery": "Alimentação > Delivery",
+    "Groceries": "Alimentação > Supermercado",
     # --- Compras ---
+    # 🔬 "Shopping" é balde no extrato real: absorveu compra de investimento e
+    # recarga de transporte. Fica, porque a alternativa é mandar 15% do extrato
+    # para a revisão; as regras do titular são o conserto.
     "Shopping": "Compras",
-    "Electronics": "Eletrônicos",
-    "Clothing": "Vestuário",
-    "Houseware": "Casa e decoração",
-    "Bookstore": "Livros e materiais",
+    "Electronics": "Compras > Eletrônicos",
+    "Clothing": "Compras > Vestuário",
+    "Houseware": "Compras > Casa e decoração",
     # --- Educação ---
     "Education": "Educação",
+    "Bookstore": "Educação > Livros e materiais",
+    # N:1: a taxonomia deles é mais fina que a nossa aqui.
+    "Online Courses": "Educação > Cursos e mensalidades",
+    "University": "Educação > Cursos e mensalidades",
+    "School": "Educação > Cursos e mensalidades",
     # --- Lazer ---
     "Leisure": "Lazer",
-    "Cinema, theater and concerts": "Eventos e cultura",
-    "Digital services": "Streaming e assinaturas",
-    "Travel": "Viagens",
+    "Cinema, theater and concerts": "Lazer > Eventos e cultura",
+    "Digital services": "Lazer > Streaming e assinaturas",
+    "Travel": "Lazer > Viagens",
     # --- Moradia ---
     "Housing": "Moradia",
-    "Rent": "Aluguel / Financiamento",
-    "Utilities": "Água, luz e gás",
-    "Telecommunications": "Internet e telefone",
+    "Rent": "Moradia > Aluguel / Financiamento",
+    "Utilities": "Moradia > Água, luz e gás",
+    "Telecommunications": "Moradia > Internet e telefone",
     # --- Saúde ---
     "Healthcare": "Saúde",
-    "Pharmacy": "Farmácia",
-    "Hospital clinics and labs": "Consultas e exames",
-    "Gyms and fitness centers": "Academia e bem-estar",
-    "Health insurance": "Plano de saúde",
+    "Pharmacy": "Saúde > Farmácia",
+    "Hospital clinics and labs": "Saúde > Consultas e exames",
+    "Gyms and fitness centers": "Saúde > Academia e bem-estar",
+    "Health insurance": "Saúde > Plano de saúde",
     # --- Serviços financeiros ---
-    "Bank fees": "Tarifas bancárias",
-    "Taxes": "Impostos",
-    "Interests charged": "Juros e encargos",
-    "Insurance": "Seguros",
+    "Bank fees": "Serviços financeiros > Tarifas bancárias",
+    "Taxes": "Serviços financeiros > Impostos",
+    "Taxes on investments": "Serviços financeiros > Impostos",
+    "Interests charged": "Serviços financeiros > Juros e encargos",
+    "Insurance": "Serviços financeiros > Seguros",
     # --- Investimentos ---
-    # 🔬 "Investments" e "Fixed income" apareceram no extrato real. A Pluggy trata
-    # investimento como *gasto*; nós tratamos como TRANSFER (ver a migration
-    # 0003). O de/para liga as duas taxonomias mesmo assim — ele existe para
-    # comparar palpites, não para importar a semântica deles.
+    # A Pluggy trata investimento como gasto; nós, como TRANSFER (migration 0003):
+    # aplicar não é gastar. O `kind` vem da nossa categoria, não da deles.
     #
-    # Ficam de fora, e cada uma por um motivo:
-    # - "Automatic investment" e "Taxes on investments" disputariam "Investimentos"
-    #   e "Impostos" com pares melhores. Duas da Pluggy para uma nossa é conflito,
-    #   e o de/para recusa os dois lados em vez de deixar a ordem do dicionário
-    #   decidir;
-    # - "Pension" e "Retirement" disputariam "Previdência privada", e qual das
-    #   duas significa PGBL/VGBL contra aposentadoria do INSS não dá para afirmar
-    #   sem medir. Mapeamento errado é pior que mapeamento faltando: o faltando
-    #   aparece no relatório, o errado vira "concordância" inventada;
-    # - "Criptoativos" não tem contraparte na taxonomia deles.
+    # "Pension" e "Retirement" ficam de fora: qual das duas é PGBL/VGBL e qual é
+    # aposentadoria do INSS (que seria receita) não dá para afirmar sem medir.
     "Investments": "Investimentos",
-    "Fixed income": "Renda fixa",
-    "Variable income": "Renda variável",
-    "Mutual funds": "Fundos de investimento",
+    "Automatic investment": "Investimentos",
+    "Fixed income": "Investimentos > Renda fixa",
+    "Variable income": "Investimentos > Renda variável",
+    "Mutual funds": "Investimentos > Fundos de investimento",
     # --- Transferências ---
-    # "Transfer - PIX" fica de fora: a Pluggy não distingue enviado de recebido, e
-    # nós distinguimos. A direção está no sinal do valor, não na categoria.
-    "Transfers": "Transferências",
-    "Credit card payment": "Pagamento de cartão",
-    "Same person transfer": "Transferência entre contas próprias",
+    # "Transfers" genérico fica de fora de propósito: TRANSFER tira o valor de
+    # todos os totais, e isso nunca é inferido por palpite (invariante 4). Vai para
+    # a revisão com o `kind` do sinal.
+    #
+    # "Same person transfer" é palpite de conta própria: entra, mas
+    # `decide.decide` o trata como pergunta enquanto não houver evidência
+    # (`counterparty_is_holder`).
+    "Credit card payment": "Transferências > Pagamento de cartão",
+    "Same person transfer": "Transferências > Transferência entre contas próprias",
     # --- Transporte ---
     "Transportation": "Transporte",
-    "Gas stations": "Combustível",
-    "Vehicle maintenance": "Manutenção do veículo",
-    "Taxi and ride-hailing": "Transporte por aplicativo",
-    "Public transportation": "Transporte público",
-    # --- Outros ---
-    "Other": "Não categorizado",
+    "Gas stations": "Transporte > Combustível",
+    "Vehicle maintenance": "Transporte > Manutenção do veículo",
+    "Taxi and ride-hailing": "Transporte > Transporte por aplicativo",
+    "Public transportation": "Transporte > Transporte público",
+    # "Other" fica de fora: adotar "Não categorizado" como decisão esconderia uma
+    # pergunta. A transação vai para a revisão.
 }
+
+
+def local_label_for(pluggy_category: str | None, amount: Decimal) -> str | None:
+    """Rótulo qualificado da nossa categoria para o palpite da Pluggy, ou `None`.
+
+    `None` quando a Pluggy não categorizou ou quando não há tradução — nos dois
+    casos a transação vai para a revisão.
+    """
+    if not pluggy_category:
+        return None
+    if pluggy_category == PIX_TRANSFER:
+        return PIX_RECEIVED_LOCAL if amount >= 0 else PIX_SENT_LOCAL
+    return PLUGGY_TO_LOCAL.get(pluggy_category)
+
+
+def all_local_targets() -> set[str]:
+    """Todo rótulo nosso que o de/para pode produzir."""
+    return {*PLUGGY_TO_LOCAL.values(), PIX_RECEIVED_LOCAL, PIX_SENT_LOCAL}
 
 
 @dataclass
 class CategoryMapReport:
-    """Resultado de uma passada do de/para.
+    """Quanto da taxonomia da Pluggy o de/para cobre. Só leitura.
 
-    Enquanto `PLUGGY_TO_LOCAL` estiver vazio, este relatório é o dump que permite
-    escrevê-lo: `unmatched_pluggy` lista o que a Pluggy tem e nós ignoramos,
-    `unmapped_local` lista as nossas categorias que continuam sem contraparte.
+    - `mapped`: categorias da Pluggy que têm destino (o Pix conta uma vez);
+    - `unmatched_pluggy`: as que eles têm e nós não traduzimos — transação nelas vai
+      para a revisão. É a lista para completar `PLUGGY_TO_LOCAL`;
+    - `unmapped_local`: as nossas que nenhuma categoria deles alcança — só regra do
+      titular ou correção manual chegam nelas;
+    - `conflicts`: destinos do de/para que não existem na taxonomia deste tenant, ou
+      chaves do de/para que a Pluggy não devolveu (renomeou?).
     """
 
     mapped: int = 0
-    already_mapped: int = 0
     unmatched_pluggy: list[str] = field(default_factory=list)
     unmapped_local: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
 
 
-async def sync_category_map(
-    session: AsyncSession,
-    *,
-    pluggy_categories: list[dict[str, Any]],
+def check_category_map(
+    *, pluggy_categories: list[dict[str, Any]], local_labels: set[str]
 ) -> CategoryMapReport:
-    """Preenche `categories.pluggy_category_id` a partir de `GET /categories`.
+    """Confere o de/para contra `GET /categories` e a taxonomia do tenant. Puro.
 
-    Idempotente: reexecutar não muda nada. O tenant vem do escopo da sessão (RLS),
-    não de um parâmetro — é o que garante que ninguém escreva na taxonomia alheia
-    por engano.
-
-    Um mapeamento já gravado **não é sobrescrito** com valor diferente; a
-    divergência vai para `conflicts`. Ela significa que a Pluggy renomeou ou
-    renumerou uma categoria, e resolver isso em silêncio é o tipo de coisa que a
-    Fase 3 descobriria como acerto medido errado.
+    Não grava nada: desde que a categoria passou a ser decidida pelo de/para no
+    código, `categories.pluggy_category_id` deixou de ser usado.
     """
     report = CategoryMapReport()
-
-    by_description = {
-        str(c["description"]): str(c["id"])
-        for c in pluggy_categories
-        if c.get("description") and c.get("id")
+    descriptions = {
+        str(c["description"]) for c in pluggy_categories if c.get("description")
     }
+    translated = {*PLUGGY_TO_LOCAL, PIX_TRANSFER}
 
-    result = await session.execute(
-        select(Category.id, Category.name, Category.pluggy_category_id)
-    )
-    local_rows = list(result)
-
-    # O índice único de categorias é `(tenant_id, parent_id, name)`, então o mesmo
-    # nome pode existir sob pais diferentes. Nome ambíguo vira conflito em vez de
-    # um chute sobre qual dos dois o de/para queria dizer.
-    local_by_name: dict[str, list[Any]] = defaultdict(list)
-    for row in local_rows:
-        local_by_name[row.name].append(row)
-
-    to_update: dict[str, str] = {}
-    # Ids locais já reivindicados. Separado de `to_update` porque uma disputa
-    # remove a entrada de lá, e sem esta marca um terceiro pretendente entraria.
-    claimed: set[str] = set()
-
-    for pluggy_description, local_name in PLUGGY_TO_LOCAL.items():
-        pluggy_id = by_description.get(pluggy_description)
-        if pluggy_id is None:
-            report.conflicts.append(
-                f"'{pluggy_description}' está no de/para mas não veio de GET /categories"
-            )
-            continue
-
-        candidates = local_by_name.get(local_name, [])
-        if not candidates:
-            # A taxonomia do tenant não tem essa categoria. Pode ser um de/para
-            # desatualizado, ou simplesmente um tenant que ainda não foi semeado.
-            report.conflicts.append(
-                f"'{local_name}' não existe na taxonomia deste tenant; "
-                f"'{pluggy_description}' não foi mapeada"
-            )
-            continue
-        if len(candidates) > 1:
-            # O índice único é `(tenant_id, parent_id, name)`, então o mesmo nome
-            # pode existir sob pais diferentes. Escolher um seria chute.
-            report.conflicts.append(
-                f"'{local_name}' é ambígua: {len(candidates)} categorias com esse nome; "
-                f"'{pluggy_description}' não foi mapeada"
-            )
-            continue
-
-        local = candidates[0]
-        if str(local.id) in claimed:
-            # Duas categorias da Pluggy disputando a mesma nossa.
-            # `pluggy_category_id` é uma coluna só, então uma sobrescreveria a
-            # outra — e quem venceria dependeria da ordem de iteração do
-            # dicionário. Recusar todas e relatar é a única saída honesta com o
-            # schema atual; ver a nota sobre N:1 no topo deste módulo.
-            report.conflicts.append(
-                f"'{local_name}' foi reivindicada por mais de uma categoria da "
-                f"Pluggy (a última: '{pluggy_description}'); nenhuma foi gravada"
-            )
-            to_update.pop(str(local.id), None)
-            continue
-        claimed.add(str(local.id))
-
-        if local.pluggy_category_id is None:
-            to_update[str(local.id)] = pluggy_id
-        elif local.pluggy_category_id == pluggy_id:
-            report.already_mapped += 1
-        else:
-            report.conflicts.append(
-                f"'{local_name}' já aponta para {local.pluggy_category_id}; "
-                f"o de/para pede {pluggy_id}"
-            )
-
-    for category_id, pluggy_id in to_update.items():
-        await session.execute(
-            update(Category)
-            .where(Category.id == category_id)
-            .values(pluggy_category_id=pluggy_id)
-        )
-    report.mapped = len(to_update)
-
-    mapped_descriptions = set(PLUGGY_TO_LOCAL)
-    report.unmatched_pluggy = sorted(d for d in by_description if d not in mapped_descriptions)
-    report.unmapped_local = sorted(
-        row.name
-        for row in local_rows
-        if row.pluggy_category_id is None and str(row.id) not in to_update
-    )
-
-    if report.conflicts:
-        logger.warning("de/para de categorias com %s conflito(s)", len(report.conflicts))
+    report.mapped = len(descriptions & translated)
+    report.unmatched_pluggy = sorted(descriptions - translated)
+    missing_upstream = [
+        f"'{key}' está no de/para mas não veio de GET /categories"
+        for key in translated - descriptions
+    ]
+    missing_locally = [
+        f"'{label}' não existe na taxonomia deste tenant"
+        for label in all_local_targets() - local_labels
+    ]
+    report.conflicts = sorted(missing_upstream + missing_locally)
+    report.unmapped_local = sorted(local_labels - all_local_targets())
     return report
+
+
+async def load_local_labels(session: AsyncSession) -> set[str]:
+    """Rótulos qualificados das categorias ativas do tenant corrente (escopo do RLS).
+
+    Monta o rótulo aqui, com um self-join, em vez de importar o catálogo da
+    categorização: o pacote da Pluggy não depende do resto do app. A taxonomia tem
+    dois níveis, e o mesmo separador de `catalog.LABEL_SEPARATOR`.
+    """
+    parent = aliased(Category)
+    result = await session.execute(
+        select(parent.name, Category.name)
+        .select_from(Category)
+        .join(parent, parent.id == Category.parent_id, isouter=True)
+        .where(Category.is_active.is_(True), Category.deleted_at.is_(None))
+    )
+    return {f"{root} > {name}" if root else name for root, name in result}

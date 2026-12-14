@@ -1,9 +1,8 @@
-"""Regras de categorização — tabela vazia, ponto de extensão da pipeline híbrida.
+"""Regras de categorização do titular ("sempre assim com [trecho]").
 
-Nada popula nem lê esta tabela hoje, conforme o escopo do MVP. O formato entra
-agora, e não junto com a implementação, porque criar a tabela depois significaria
-uma migration adicional num banco já com dados — enquanto criá-la vazia agora custa
-nada e fixa o contrato para as camadas seguintes (regras → embeddings → LLM).
+Criada vazia na Fase 1, com o formato fixado, para não exigir migration num banco
+já com dados; lida e escrita por `app/services/categorization/rules.py` desde a
+Fase 4. Vem antes do palpite da Pluggy na precedência.
 """
 
 import uuid

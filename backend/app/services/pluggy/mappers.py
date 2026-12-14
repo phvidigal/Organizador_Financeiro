@@ -149,7 +149,7 @@ def minimize_raw_payload(tx: dict[str, Any]) -> dict[str, Any]:
     pode ser qualquer coisa — e não identifica ninguém.
 
     Limite que esta função não resolve: `descriptionRaw` costuma trazer o nome do
-    remetente ("PIX RECEBIDO FULANO"), e é o insumo do LLM. Fica.
+    remetente ("PIX RECEBIDO FULANO"), e é o insumo das regras do titular. Fica.
     """
     raw: dict[str, Any] = {key: value for key, value in tx.items() if key in RAW_TRANSACTION_FIELDS}
 
@@ -471,7 +471,7 @@ def map_account(
 def _description_raw(tx: dict[str, Any]) -> str:
     """Descrição como a instituição reportou, com fallback.
 
-    A coluna é NOT NULL e é o insumo do LLM da Fase 3. Alguns connectors preenchem
+    A coluna é NOT NULL e é o insumo das regras do titular. Alguns connectors preenchem
     só `description`; a cadeia cobre isso. String vazia como último recurso é
     honesta — significa que a origem não mandou descrição nenhuma.
     """
@@ -505,10 +505,11 @@ def map_transaction(
     só criaria uma segunda fonte da mesma regra.
 
     `category_id` e `category_source` também ficam de fora, e `categorization_status`
-    entra como PENDING. A Fase 2 **guarda** o palpite da Pluggy
-    (`pluggy_category_id`/`pluggy_category_name`) mas não o adota: adotá-lo
-    esvaziaria a fila do `ix_transactions_pending` e destruiria a régua que a Fase 3
-    usa para medir se a categorização nativa bastaria.
+    entra como PENDING. O palpite da Pluggy é **guardado** aqui
+    (`pluggy_category_id`/`pluggy_category_name`) e **adotado** pelo job de
+    categorização, que roda as regras do titular antes dele e passa pelo de/para
+    (`category_map.PLUGGY_TO_LOCAL`). Adotar aqui pularia as regras e a evidência de
+    conta própria.
     """
     status = tx.get("status")
     row = {

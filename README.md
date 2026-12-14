@@ -1,10 +1,13 @@
 # Organizador Financeiro
 
 SaaS de finanças pessoais com agregação via Open Finance (Pluggy), categorização
-automática por LLM self-hosted (Ollama) e conformidade com a LGPD desde o schema.
+automática pela própria Pluggy — com regras e correção do titular por cima — e
+conformidade com a LGPD desde o schema.
 
 **Estado atual: Fases 0 a 3 concluídas** — infraestrutura, modelagem, integração
-com a Pluggy e categorização por LLM. A Fase 4 está construída — fila de revisão,
+com a Pluggy e categorização. Até dez/2026 a categoria vinha de um LLM local
+(Ollama); ele foi removido, e hoje ela é a da Pluggy traduzida por um de/para. A
+Fase 4 está construída — fila de revisão,
 painel mensal, regras do titular e transferência entre contas próprias por
 evidência —, e falta conferir o painel contra o extrato real.
 
@@ -16,12 +19,12 @@ evidência —, e falta conferir o painel contra o extrato real.
 | Banco | PostgreSQL 16, com Row-Level Security por tenant |
 | Frontend | Next.js 15 (App Router) · TypeScript |
 | Agregação | Pluggy — tier pessoal "Meu Pluggy" |
-| Categorização | Ollama + `qwen3.5:9b`, rodando no host |
+| Categorização | Categoria da Pluggy (ML deles) + de/para + regras do titular |
 
 ## Como rodar
 
-Pré-requisitos: Docker Desktop e Ollama instalados. Node e Python **não** precisam
-estar no host — ambos rodam em container.
+Pré-requisito: Docker Desktop. Node e Python **não** precisam estar no host —
+ambos rodam em container.
 
 ```bash
 cp .env.example .env
@@ -75,13 +78,10 @@ docker compose exec backend pytest -v
 ## Arquitetura
 
 ```
-Pluggy Connect ──► FastAPI ──► PostgreSQL
-                      │             ▲
-                      │             │
-                      └──► Ollama ──┘
-                        (categorização)
-                            ▲
-                     Next.js (dashboard)
+Pluggy (transações + categoria) ──► FastAPI ──► PostgreSQL
+                                       │  de/para + regras do titular
+                                       ▲
+                                Next.js (painel, revisão)
 ```
 
 ## Decisões de modelagem
@@ -155,9 +155,9 @@ tiver esse único significado — no dia em que existir "excluir" na interface, 
 exclusão do usuário precisa de coluna própria.
 
 **Dois eixos de categorização.** `categorization_status` ("já processei?") e
-`category_source` ("quem decidiu: Pluggy, regra, LLM ou humano?"). Separados
-porque é o que permite medir se a categorização nativa da Pluggy basta, e depois
-comparar o acerto do LLM contra a correção manual.
+`category_source` ("quem decidiu: Pluggy, regra ou humano?" — e LLM, no histórico).
+Separados porque é o que permite medir o acerto da categorização automática contra
+a correção manual.
 
 ## Estrutura
 
@@ -174,8 +174,9 @@ legacy/      Protótipo SQLite original, apenas como referência
 - [x] **Fase 1** — Schema, RLS, constraints de deduplicação, seed de categorias
 - [x] **Fase 2** — Integração Pluggy: conexão de conta, sync de transações,
       avaliação da categorização nativa
-- [x] **Fase 3** — Categorização via Ollama (`qwen3.5:9b`), com saída restrita por
-      JSON Schema e fila de revisão
+- [x] **Fase 3** — Categorização com fila de revisão. Feita com Ollama
+      (`qwen3.5:9b`) até dez/2026; hoje é a categoria da Pluggy traduzida por
+      de/para, com o que ela não sabe indo para a revisão
 - [ ] **Fase 4** — Dashboard, filtros e tela de revisão de categorias · ⏳ falta
       conferir o painel contra o extrato real
   - [x] tela de revisão e correção manual (`PATCH /transactions/{id}`,
@@ -189,8 +190,6 @@ legacy/      Protótipo SQLite original, apenas como referência
   - [x] extrato com filtros de período, natureza e situação, agrupado por dia,
         e exportação CSV (`GET /transactions/export.csv`)
   - [x] tendência dos últimos 6 meses no painel (`GET /dashboard/monthly`)
-  - [x] calibração do LLM na revisão (`GET /categorization/calibration`): acerto
-        por faixa de confiança, medido pelas respostas do titular
   - [x] avisos globais de consentimento perto de expirar e de conexão em erro
 - [ ] **Fase 5** — LGPD: criptografia em repouso, retenção e registro de consentimento
 
@@ -213,7 +212,7 @@ Duas escolhas que não são óbvias:
   `Alimentação > Delivery` é despesa com valor positivo e *abate* o gasto. Separar
   pelo sinal o contaria como receita.
 - **O que ainda não foi decidido entra no total, e a tela diz quanto é.** Linha na
-  fila do LLM ou esperando revisão tem natureza provisória. Tirá-la esconderia
+  fila de categorização ou esperando revisão tem natureza provisória. Tirá-la esconderia
   gasto real; deixá-la sem aviso daria um número errado com cara de certo. Cada
   card mostra "inclui R$ X sem decisão", com link para a revisão.
 
@@ -233,11 +232,11 @@ pagou e de quem recebeu, e as contas do item trazem os do titular. O sync compar
 os dois **em memória** e grava só um booleano, `counterparty_is_holder` — o
 documento de ninguém chega ao banco, como desde a migration `0006`.
 
-Com o flag, um passo de regras roda **antes do LLM** e manda a linha para
-`Transferências > Transferência entre contas próprias`, sem gastar GPU. O LLM não
-decide isso sozinho: se escolher conta própria sem evidência, a linha vai para a
-revisão com a pergunta "esta transferência foi entre contas suas?" e continua nos
-totais até a resposta — esconder receita ou gasto real é o erro mais caro.
+Com o flag, um passo de regras roda **antes do palpite da Pluggy** e manda a linha
+para `Transferências > Transferência entre contas próprias`. O palpite sozinho não
+decide isso: "Same person transfer" sem evidência vai para a revisão com a
+pergunta "esta transferência foi entre contas suas?" e continua nos totais até a
+resposta — esconder receita ou gasto real é o erro mais caro.
 
 **`Pix enviado` virou despesa** (migration `0008`, o espelho da `0004`). Antes ele
 era `TRANSFER`, e todo Pix sem motivo conhecido saía dos gastos calado. Agora que a
@@ -246,56 +245,54 @@ alguém — e a revisão pergunta "com o que foi gasto este Pix?".
 
 **As respostas viram regras.** Na revisão ou no extrato, "sempre assim com
 [trecho]" cria uma regra com o trecho que se repete (o backend sugere — de "PIX
-ENVIADO 12/08 FULANO DE TAL" sobra "FULANO DE TAL"). Ela vale na hora para o que o
-LLM tinha decidido e para o que está na fila, e o próximo Pix para a mesma pessoa
+ENVIADO 12/08 FULANO DE TAL" sobra "FULANO DE TAL"). Ela vale na hora para o que a
+Pluggy tinha decidido e para o que está na fila, e o próximo Pix para a mesma pessoa
 não é mais perguntado. Quem decide, nesta ordem: o que você respondeu à mão, a
-evidência de conta própria, as regras e, por último, o LLM. Desativar uma regra em
+evidência de conta própria, as regras e, por último, a categoria da Pluggy. Desativar uma regra em
 `/regras` devolve à fila só o que ela decidiu.
 
-### Como a Fase 3 categoriza
+### Como a categorização funciona (desde dez/2026)
 
-Uma chamada ao Ollama por transação, com a lista de categorias do titular
-**dentro do JSON Schema** que vai no parâmetro `format`. O modelo não escreve um
-nome de categoria: ele escolhe um item de um `enum`, e o Ollama restringe a
-gramática da geração a ele. Resposta fora da taxonomia deixa de ser possível por
-construção, em vez de ser um texto a ser adivinhado depois.
+**A categoria é a da Pluggy.** O modelo de machine learning deles já classifica
+toda transação, e o sync grava o palpite em `pluggy_category_name`. Um de/para no
+código (`PLUGGY_TO_LOCAL`, em `app/services/pluggy/category_map.py`) traduz para a
+nossa taxonomia — N:1, porque a deles é mais fina em vários pontos. Não há chamada
+externa nem GPU na categorização.
 
-**A confiança do modelo não decide sozinha.** Confiança autodeclarada por LLM é
-mal calibrada — 0,95 sai com a mesma facilidade no acerto e no erro. Então o
-segundo sinal é a **discordância com a categorização nativa da Pluggy**: quando as
-duas fontes independentes apontam para árvores diferentes, a transação vai para
-`NEEDS_REVIEW` mesmo com confiança alta. É para isso que
-`categories.pluggy_category_id` foi preenchido na Fase 2.
+O que a Pluggy não sabe responder vira **pergunta** na revisão, e não palpite:
 
-O número cru do modelo é gravado como veio, sem misturar a concordância dentro
-dele. Combinar os dois sinais numa coluna só destruiria justamente o dado que a
-Fase 4 precisa para medir a calibração real, comparando as previsões com as
-correções manuais do usuário.
+- categoria dela **sem tradução**, ou transação que ela não categorizou;
+- **Pix**: ela não diz a direção nem o motivo. O sinal decide entre `Pix recebido`
+  e `Pix enviado`, e a tela pergunta "de quem veio?" ou "com o que foi gasto?";
+- **conta própria sem evidência** ("Same person transfer" sem o CPF do titular do
+  outro lado). Transferência genérica nem entra no de/para: TRANSFER tira o valor
+  de todos os totais e não é inferido por palpite.
 
-**Ao categorizar, o `kind` é herdado de `categories.kind`.** É o passo que tira o
-pagamento de fatura e o Pix entre contas próprias do total de gastos — sem ele, a
-categoria diz "Transferências" e o dashboard continua somando o valor como
-despesa.
+**Ao categorizar, o `kind` é herdado da nossa categoria** — não da semântica da
+Pluggy, que trata investimento como gasto. É o passo que tira o pagamento de
+fatura e a aplicação em investimento do total de gastos.
 
-O job é retomável de graça: a fila é `categorization_status = 'PENDING'`, cada
-transação é gravada na própria unidade de trabalho, e nenhuma chamada ao Ollama
-acontece com transação de banco aberta. Uma queda no meio do backlog preserva o
-que já foi feito. Concorrência é 1 de propósito — o Ollama serializa requisições,
-então paralelismo não acelera, só enfileira.
+Por cima de tudo isso, as **regras do titular** (ver acima) e a correção manual. A
+resposta na revisão costuma virar regra, e o próximo lançamento igual não é mais
+perguntado.
 
-Disparo:
+O que ficou da época do LLM: as decisões dele continuam no banco
+(`category_source = 'LLM'`, com a confiança que ele declarava), e
+`POST /categorization/reset?source=LLM` as reprocessa pela Pluggy se o titular
+quiser. As medições abaixo são o registro daquela fase.
+
+Disparo manual (o sync já encadeia a categorização sozinho):
 
 ```bash
-curl -s -X POST "http://localhost:8000/categorization/run?limit=10"
+curl -s -X POST "http://localhost:8000/categorization/run"
 ```
 
 `GET /categorization/status` acompanha, e `POST /categorization/reset` devolve à
-fila as decisões do LLM — é o que torna barato ajustar o prompt e rodar de novo.
-Ele recusa `source=MANUAL`: a correção do usuário é a régua para medir o acerto do
-LLM, e nenhum caminho do sistema pode apagá-la. O sync da Pluggy encadeia a
-categorização ao terminar, então transação nova não fica parada na fila.
+fila as decisões de uma origem (`PLUGGY` por padrão) — é o que torna barato mudar o
+de/para e rodar de novo. Ele recusa `source=MANUAL`: a correção do titular é a
+única medida do acerto da Pluggy, e nenhum caminho do sistema pode apagá-la.
 
-### O que a primeira rodada real mostrou
+### O que a primeira rodada real mostrou (histórico: época do LLM)
 
 🔬 O extrato inteiro — **333 transações, `qwen3.5:9b`, ~11 minutos, zero falhas.**
 Cerca de 1,6 s por transação com o modelo quente. Resultado: 237 `CATEGORIZED`,
@@ -387,9 +384,8 @@ rodada seguinte à migration, "Compra de Renda Variável" foi para
 `Investimentos > Renda variável` (`TRANSFER`) e "Valor recebido de Investimentos"
 continuou em `Rendimentos e investimentos` (`INCOME`), que era exatamente o risco.
 
-> ⏳ **A calibração final ainda depende da Fase 4.** O limiar dispara e responde
-> por metade da fila, mas se `0.450` de fato erra mais que `0.950` só as correções
-> `MANUAL` acumuladas vão dizer.
+> A calibração do limiar de confiança ficou sem conclusão: o LLM foi removido em
+> dez/2026, antes de haver respostas suficientes do titular para medi-la.
 
 ### O que a Fase 2 descobriu
 

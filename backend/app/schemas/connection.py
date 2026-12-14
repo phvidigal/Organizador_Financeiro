@@ -46,14 +46,13 @@ class BankConnectionRead(BaseModel):
 
 
 class CategoryMapReportRead(BaseModel):
-    """Relatório do de/para de categorias.
+    """Cobertura do de/para de categorias (`category_map.check_category_map`).
 
     `unmatched_pluggy` e `unmapped_local` não são erro: são o dump que permite
     completar `PLUGGY_TO_LOCAL` quando a taxonomia de um dos lados mudar.
     """
 
     mapped: int
-    already_mapped: int
     unmatched_pluggy: list[str]
     unmapped_local: list[str]
     conflicts: list[str]

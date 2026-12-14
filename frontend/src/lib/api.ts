@@ -95,9 +95,9 @@ export type Transaction = {
   category_id: string | null;
   categorization_status: CategorizationStatus;
   category_source: CategorySource | null;
-  // A confiança **crua** do modelo, entre 0 e 1 — string, como todo NUMERIC.
-  // É NULL depois de uma correção manual: o número passa a morar em
-  // `categorization_reviews`, no backend.
+  // Confiança que o LLM declarava, entre 0 e 1 — só em decisões anteriores a
+  // dez/2026, quando ele foi removido. NULL em tudo que a Pluggy, uma regra ou o
+  // titular decidiu.
   category_confidence: Money | null;
   // Qual regra do titular decidiu. NULL com `category_source = "RULE"` é a regra
   // embutida de conta própria.
@@ -147,14 +147,13 @@ export type CategorySource = "PLUGGY" | "RULE" | "EMBEDDING" | "LLM" | "MANUAL";
 export type Kind = "INCOME" | "EXPENSE" | "TRANSFER";
 
 // Espelha `CategoryRead` do backend, que sai de `load_catalog` — o mesmo catálogo
-// que vira o `enum` do JSON Schema do Ollama. O rótulo é qualificado
+// em que o de/para da Pluggy resolve os rótulos. O rótulo é qualificado
 // ("Alimentação > Delivery") porque o nome cru pode ser ambíguo entre dois pais.
 export type Category = {
   id: string;
   label: string;
   kind: Kind;
   root_id: string;
-  pluggy_category_id: string | null;
 };
 
 export type QueueCounts = {
@@ -246,25 +245,6 @@ export type MonthlySeries = {
   months: MonthTotals[];
 };
 
-// --- Calibração ----------------------------------------------------------------
-// Espelha `CalibrationRead`: o acerto do LLM por faixa de confiança, medido pelas
-// respostas do titular. Os limites chegam como string, como todo Decimal.
-
-export type CalibrationBucket = {
-  lower: string;
-  upper: string;
-  reviews: number;
-  confirmed: number;
-};
-
-export type Calibration = {
-  threshold: string;
-  reviews: number;
-  confirmed: number;
-  buckets: CalibrationBucket[];
-  without_confidence: CalibrationBucket;
-};
-
 export type CategorizationOutcome = {
   status: string;
   started_at: string;
@@ -314,7 +294,7 @@ export function formatMoney(value: Money | null): string {
   return BRL.format(Number(value));
 }
 
-/** Confiança do modelo em pt-BR, com as três casas que o NUMERIC(4,3) carrega. */
+/** Confiança do LLM antigo em pt-BR, com as três casas que o NUMERIC(4,3) carrega. */
 export function formatConfidence(value: Money | null): string {
   if (value === null) return "—";
   return Number(value).toLocaleString("pt-BR", {
@@ -341,6 +321,7 @@ export const SOURCE_LABEL: Record<CategorySource, string> = {
   PLUGGY: "Pluggy",
   RULE: "regra",
   EMBEDDING: "embedding",
+  // Decisões anteriores a dez/2026, quando o LLM foi removido.
   LLM: "LLM",
   MANUAL: "você",
 };

@@ -51,10 +51,6 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./backend:/app
-    extra_hosts:
-      # Necessário no Docker Engine (Linux) para alcançar o Ollama do host.
-      # No Docker Desktop (Windows/macOS) host.docker.internal já existe; repetir é inofensivo.
-      - "host.docker.internal:host-gateway"
     depends_on:
       db:
         condition: service_healthy

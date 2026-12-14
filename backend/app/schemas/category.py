@@ -1,10 +1,9 @@
 """Schema de categoria.
 
 Espelha `CategoryEntry` de `app/services/categorization/catalog.py`, e não o modelo
-`Category`, de propósito: é o mesmo catálogo que vai para o `enum` do JSON Schema
-do Ollama. **O humano escolhe da mesma lista que o LLM vê** — se a taxonomia
-oferecida ao titular divergisse da oferecida ao modelo, a correção manual deixaria
-de ser régua comparável, que é a razão de a tela de revisão existir.
+`Category`, de propósito: é o mesmo catálogo em que o de/para da Pluggy resolve os
+rótulos. **O humano escolhe da mesma lista que a categorização automática pode
+produzir** — com duas listas, a correção deixaria de ser comparável ao palpite.
 """
 
 import uuid
@@ -27,7 +26,3 @@ class CategoryRead(BaseModel):
     # Raiz da árvore desta categoria. Serve para agrupar o seletor por `<optgroup>`
     # sem o cliente ter de reconstruir a hierarquia a partir do rótulo.
     root_id: uuid.UUID
-
-    # Contraparte na taxonomia da Pluggy, quando há de/para. É o que permite à tela
-    # mostrar o palpite do agregador ao lado do do LLM.
-    pluggy_category_id: str | None

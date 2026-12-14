@@ -133,9 +133,9 @@ def _where(f: TransactionFilters, catalog: CategoryCatalog) -> list:
     own = catalog.own_transfer
     if f.hide_own_transfers and own is not None:
         # Some só o que o painel tira dos totais (regra 4 de `dashboard.summarize`):
-        # a categoria de conta própria **com** `kind = TRANSFER`. A sugestão do LLM
-        # sem evidência fica com o `kind` do sinal, continua somando no painel — e
-        # por isso continua visível aqui.
+        # a categoria de conta própria **com** `kind = TRANSFER`. O palpite sem
+        # evidência fica com o `kind` do sinal, continua somando no painel — e por
+        # isso continua visível aqui.
         #
         # `IS DISTINCT FROM` e não `!=`: com `!=`, toda linha de `category_id` NULL
         # sairia junto (`NULL != x` é NULL, não verdadeiro) — e o que sumiria seria
@@ -196,6 +196,7 @@ _STATUS_PT = {
 _SOURCE_PT = {
     "MANUAL": "você",
     "RULE": "regra",
+    # Decisões anteriores a dez/2026, quando o LLM foi removido.
     "LLM": "LLM",
     "PLUGGY": "Pluggy",
     "EMBEDDING": "embedding",
@@ -286,16 +287,14 @@ async def categorize_transaction(
 ) -> TransactionCategorizedRead:
     """Correção manual de categoria — o endpoint que produz `category_source='MANUAL'`.
 
-    É o único caminho do sistema que gera a régua com que o acerto do LLM é medido,
-    a base da futura pipeline de regras e a resposta às perguntas que o modelo faz
-    baixando a confiança. Por isso ele **registra antes de sobrescrever**: a linha
-    de `categorization_reviews` guarda a categoria e a confiança anteriores, sem as
-    quais não dá nem para saber se o titular confirmou a escolha do LLM ou a
-    corrigiu.
+    É o único caminho do sistema que mede o acerto da Pluggy, alimenta as regras e
+    responde às perguntas da revisão. Por isso ele **registra antes de
+    sobrescrever**: a linha de `categorization_reviews` guarda o estado anterior,
+    sem o qual não dá nem para saber se o titular confirmou o palpite ou o corrigiu.
 
     O registro e a escrita ficam na mesma transação de banco — a sessão de
     `get_tenant_session` já abre uma. Se o UPDATE falhar, a revisão não fica
-    registrada sozinha; se o INSERT falhar, a confiança não é perdida.
+    registrada sozinha; se o INSERT falhar, o estado anterior não é perdido.
 
     `kind` é opcional e herda de `categories.kind` quando ausente (invariante 4). O
     override existe porque a categoria não decide tudo: um Pix enviado para pagar um
@@ -378,8 +377,8 @@ async def categorize_transaction(
     )
 
     # Depois da correção, e não antes: esta linha já é MANUAL, e a regra não a toca.
-    # Vale na hora para o que o LLM decidiu e para o que ainda está na fila — é para
-    # isso que o titular a criou.
+    # Vale na hora para o que a Pluggy decidiu e para o que ainda está na fila — é
+    # para isso que o titular a criou.
     rule_id: uuid.UUID | None = None
     applied: int | None = None
     if pattern is not None:
@@ -398,7 +397,7 @@ async def categorize_transaction(
                 Rule(id=rule.id, match_type=rule.match_type, pattern=pattern, category_id=entry.id)
             ],
             catalog=catalog,
-            include_llm=True,
+            include_automatic=True,
         )
 
     # O objeto em memória ainda tem os valores antigos: o UPDATE foi emitido em SQL,

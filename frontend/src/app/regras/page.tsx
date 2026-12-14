@@ -6,7 +6,7 @@
 //
 // A ordem de quem decide é fixa, e a tela a lembra: o que você respondeu à mão
 // nunca muda; a transferência entre contas suas é reconhecida pelo CPF antes de
-// qualquer regra; e só o que nenhuma regra pega vai para o LLM.
+// qualquer regra; e só o que nenhuma regra pega fica com o palpite da Pluggy.
 
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -40,7 +40,7 @@ export default async function RegrasPage() {
         <div className="card">
           Na <Link href="/revisao">revisão</Link> ou no <Link href="/transacoes">extrato</Link>,
           marque “sempre assim com [trecho]” ao responder: o próximo lançamento com o mesmo
-          trecho recebe a mesma categoria, sem passar pelo LLM nem voltar para a fila.
+          trecho recebe a mesma categoria, por cima do que a Pluggy disser.
         </div>
       ) : (
         <div className="card card-flush">
@@ -89,7 +89,7 @@ export default async function RegrasPage() {
       <p className="hint">
         Quem decide, nesta ordem: o que você respondeu à mão (nada sobrescreve), a
         transferência entre contas suas (reconhecida pelo CPF de quem pagou ou
-        recebeu), estas regras e, por último, o LLM. Desativar uma regra devolve à fila
+        recebeu), estas regras e, por último, a categoria da Pluggy. Desativar uma regra devolve à fila
         só os lançamentos que ela categorizou.
       </p>
     </main>

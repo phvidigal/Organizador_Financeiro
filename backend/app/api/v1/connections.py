@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_ollama_client, get_pluggy_client
+from app.api.deps import get_pluggy_client
 from app.core.tenancy import get_tenant_session, resolve_tenant_id
 from app.models.bank_connection import BankConnection
 from app.schemas.connection import (
@@ -48,16 +48,14 @@ def _chain_categorization(outcome: SyncOutcome) -> None:
     """Gancho de pós-sync: enfileira a categorização do que acabou de entrar.
 
     Mora aqui, e não em `pluggy/runner.py`, porque é esta camada que conhece as duas
-    fases — o pacote da Pluggy não deve saber que existe categorização por LLM.
+    fases — o pacote da Pluggy não deve saber que existe a fila de categorização.
 
     Só quando houve escrita: um sync que releu as mesmas transações não gera fila
     nova, e disparar o job à toa custaria uma consulta e um log a cada coleta.
     """
     if not CATEGORIZE_AFTER_SYNC or outcome.transactions_upserted == 0:
         return
-    started = categorization_runner.schedule_categorization(
-        tenant_id=outcome.tenant_id, client=get_ollama_client()
-    )
+    started = categorization_runner.schedule_categorization(tenant_id=outcome.tenant_id)
     if not started:
         logger.info("categorização do tenant %s já estava em andamento", outcome.tenant_id)
 

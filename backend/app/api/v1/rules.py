@@ -77,8 +77,8 @@ async def update_rule(
     as categoriza é a próxima execução do job — a tela dispara uma logo em seguida,
     num request à parte, depois de esta escrita ter sido confirmada no banco.
 
-    **Reativar aplica de novo** ao que o LLM decidiu e ao que está na fila, como no
-    dia em que foi criada.
+    **Reativar aplica de novo** ao que a Pluggy (ou o LLM antigo) decidiu e ao que
+    está na fila, como no dia em que foi criada.
     """
     rule = await session.get(CategoryRule, rule_id)
     if rule is None or rule.deleted_at is not None:
@@ -106,7 +106,7 @@ async def update_rule(
                     )
                 ],
                 catalog=catalog,
-                include_llm=True,
+                include_automatic=True,
             )
 
     await session.refresh(rule)

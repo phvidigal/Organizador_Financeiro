@@ -12,7 +12,7 @@ quebra em silêncio:
    Separar "entradas" e "saídas" pelo sinal o contaria como receita.
 3. **O que não foi decidido entra no total, mas é declarado.** Linha `PENDING`,
    `NEEDS_REVIEW` ou `FAILED` carrega um `kind` provisório — derivado do sinal,
-   ou o palpite do LLM que pediu revisão. Tirá-la do total esconderia gasto real
+   ou o palpite que pediu revisão. Tirá-la do total esconderia gasto real
    (invariante 4); deixá-la sem aviso daria um número errado com cara de certo.
    Por isso cada total vem com a parcela `undecided` ao lado.
 
@@ -112,7 +112,7 @@ class RootTotal:
 
 @dataclass
 class UndecidedCounts:
-    """Quantas linhas do período ainda esperam alguém — o LLM ou o titular.
+    """Quantas linhas do período ainda esperam alguém — o job ou o titular.
 
     Só na moeda dos totais: são as linhas que a tela diz estarem dentro deles.
     """
@@ -235,8 +235,8 @@ def summarize(rows: Iterable[AggregateRow], catalog: CategoryCatalog) -> Totals:
             continue
 
         if own is not None and row.kind == TransactionKind.TRANSFER and row.category_id == own.id:
-            # Regra 4. Só com `kind = TRANSFER`: a conta própria que o LLM sugeriu
-            # sem evidência fica com o `kind` do sinal até o titular confirmar, e
+            # Regra 4. Só com `kind = TRANSFER`: a conta própria sugerida sem
+            # evidência fica com o `kind` do sinal até o titular confirmar, e
             # continua nos totais — a pergunta está na revisão.
             amount = row.inflow + row.outflow
             own_transfer.total += amount

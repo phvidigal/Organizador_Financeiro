@@ -35,8 +35,8 @@ def normalize_description(description: str) -> str:
     banco com espaçamento diferente entre uma exportação e outra — sem normalizar,
     a reimportação do mesmo extrato geraria hashes distintos e duplicaria tudo.
 
-    Nunca sobrescreve `description_raw`: essa coluna é o insumo do LLM e da futura
-    base de regras, e precisa continuar exatamente como veio da origem.
+    Nunca sobrescreve `description_raw`: essa coluna é o insumo das regras do
+    titular, e precisa continuar exatamente como veio da origem.
     """
     return _WHITESPACE.sub(" ", description).strip().upper()
 
@@ -179,14 +179,14 @@ async def upsert_external_transactions(
     # `EMBEDDING` e `LLM` também são decisões tomadas. E como `map_transaction`
     # não emite as colunas de categoria, o `excluded.<col>` delas vale NULL e o
     # `categorization_status` volta como PENDING — ou seja, com o predicado antigo
-    # **todo re-sync apagaria a categorização do LLM e reverteria o `kind`**, sem
-    # erro e sem log. Com a coleta automática da Pluggy a cada ~24h, isso seria o
-    # histórico inteiro reprocessado por dia, pagando GPU para chegar ao mesmo
-    # resultado.
+    # **todo re-sync apagaria a categorização e reverteria o `kind`**, sem erro e
+    # sem log. Com a coleta automática da Pluggy a cada ~24h, isso seria o
+    # histórico inteiro reprocessado por dia — e uma regra desativada depois, ou
+    # uma linha que a evidência promoveu, voltaria à fila sem ninguém pedir.
     #
     # Linha com `category_source IS NULL` continua voltando para PENDING, o que é
-    # desejado: é assim que uma transação marcada FAILED (Ollama fora do ar) se
-    # re-enfileira sozinha na próxima sincronização.
+    # desejado: é assim que uma transação marcada FAILED se re-enfileira sozinha na
+    # próxima sincronização.
     already_decided = Transaction.category_source.isnot(None)
 
     def keep_if_decided(column: str):

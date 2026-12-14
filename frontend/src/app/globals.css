@@ -881,22 +881,6 @@ select {
   background: var(--series-income);
 }
 
-/* Uma série só (acerto do LLM): tinta neutra, sem cor de receita nem de despesa. */
-.bar-neutral {
-  background: var(--ink-2);
-}
-
-.bar-row {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.bar-row .bar-track {
-  flex: 1;
-  min-width: 4rem;
-}
-
 /* No celular a barra não cabe ao lado do rótulo: a porcentagem diz o mesmo. */
 @media (max-width: 40rem) {
   .breakdown {

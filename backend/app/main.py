@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.api.deps import close_ollama_client, close_pluggy_client
+from app.api.deps import close_pluggy_client
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.db import engine
@@ -35,7 +35,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await shutdown_sync_tasks()
     await shutdown_categorization_tasks()
     await close_pluggy_client()
-    await close_ollama_client()
 
     # Fecha o pool no shutdown; sem isso o --reload deixa conexões penduradas no
     # Postgres a cada reinício até estourar o max_connections.

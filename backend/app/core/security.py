@@ -14,8 +14,8 @@ esse "quem" restrito ao titular, na própria máquina:
 
 A terceira existe porque o CORS bloqueia a *leitura* da resposta, não a
 *execução*. Um `POST /categorization/reset` disparado por um formulário de outro
-site é uma "requisição simples", sem preflight: chega ao handler, apaga as
-decisões do LLM, e só a resposta é escondida de quem disparou.
+site é uma "requisição simples", sem preflight: chega ao handler, devolve as
+decisões automáticas à fila, e só a resposta é escondida de quem disparou.
 
 Nenhuma substitui autenticação. Elas valem enquanto o app for só local — e
 `Settings._hosts_are_local` impede o boot no dia em que alguém tentar deixar de ser.

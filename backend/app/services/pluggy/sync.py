@@ -24,7 +24,11 @@ from app.models.bank_connection import BankConnection
 from app.models.enums import ConnectionStatus
 from app.services.accounts import upsert_pluggy_accounts
 from app.services.ingestion import upsert_external_transactions
-from app.services.pluggy.category_map import CategoryMapReport, sync_category_map
+from app.services.pluggy.category_map import (
+    CategoryMapReport,
+    check_category_map,
+    load_local_labels,
+)
 from app.services.pluggy.client import PluggyClient
 from app.services.pluggy.errors import PluggyError
 from app.services.pluggy.mappers import (
@@ -251,11 +255,15 @@ async def sync_connection(
                             session, chunk
                         )
 
-        # --- 7. De/para de categorias -------------------------------------------
+        # --- 7. Cobertura do de/para de categorias -------------------------------
+        # Só relatório: a tradução vive no código (`category_map.PLUGGY_TO_LOCAL`).
+        # O que ele lista em `unmatched_pluggy` vai para a revisão até ser traduzido.
         phase = "GET /categories"
         categories = await client.list_categories()
         async with session_scope(tenant_id) as session:
-            outcome.categories = await sync_category_map(session, pluggy_categories=categories)
+            outcome.categories = check_category_map(
+                pluggy_categories=categories, local_labels=await load_local_labels(session)
+            )
 
         # --- 8. Marco do incremental, só depois de tudo ter dado certo -----------
         async with session_scope(tenant_id) as session:

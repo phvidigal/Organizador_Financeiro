@@ -21,7 +21,6 @@ PLUGGY_VARS = (
     "PLUGGY_CLIENT_SECRET",
     "PLUGGY_ITEM_ID",
     "PLUGGY_BASE_URL",
-    "OLLAMA_MODEL",
     "CORS_ORIGINS",
     "ALLOWED_HOSTS",
     "ENABLE_PLUGGY_DIAGNOSTICS",
@@ -71,11 +70,10 @@ def test_blank_optional_setting_means_absent(env) -> None:
 
 
 def test_urls_are_stripped_without_becoming_none(env) -> None:
-    """Estes campos são `str` com default; virar `None` quebraria a validação."""
-    settings = env(PLUGGY_BASE_URL=" https://api.pluggy.ai ", OLLAMA_MODEL=" qwen3.5:9b ")
+    """Este campo é `str` com default; virar `None` quebraria a validação."""
+    settings = env(PLUGGY_BASE_URL=" https://api.pluggy.ai ")
 
     assert settings.pluggy_base_url == "https://api.pluggy.ai"
-    assert settings.ollama_model == "qwen3.5:9b"
 
 
 def test_defaults_survive_when_nothing_is_set(env) -> None:

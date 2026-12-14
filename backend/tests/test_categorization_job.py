@@ -5,12 +5,11 @@ de owner: o job roda fora de request em produção, e testar com o owner esconde
 uma policy faltando ou um `set_tenant_scope` esquecido, cujo modo de falha é a
 consulta devolver zero linhas em silêncio.
 
-O cliente do Ollama aqui é um dublê, não `MockTransport`: o alvo destes testes é a
-orquestração — o que é gravado, o que fica na fila, o que sobrevive a uma queda.
-O protocolo HTTP é coberto em `test_ollama_client.py`.
+A categoria da Pluggy entra pela ingestão (`pluggy_category_name`), exatamente como
+o sync a grava. O alvo é a orquestração: o que é gravado, o que fica na fila, quem
+ganha de quem.
 """
 
-import json
 import uuid
 from datetime import date
 from decimal import Decimal
@@ -19,13 +18,10 @@ import pytest
 from sqlalchemy import text
 
 from app.models.enums import CategorySource
-from app.services.categorization.errors import (
-    OllamaResponseError,
-    OllamaUnavailableError,
-)
 from app.services.categorization.job import categorize_pending
 from app.services.categorization.store import reset_categorization
 from app.services.ingestion import upsert_external_transactions
+from app.services.pluggy.category_map import PIX_TRANSFER
 
 # Mesmo event loop das fixtures de sessão (ver pyproject.toml).
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -35,6 +31,8 @@ ALIMENTACAO = uuid.UUID("00000000-0000-0000-0000-0000000000f1")
 DELIVERY = uuid.UUID("00000000-0000-0000-0000-0000000000f2")
 TRANSFERENCIAS = uuid.UUID("00000000-0000-0000-0000-0000000000f3")
 PAGAMENTO_CARTAO = uuid.UUID("00000000-0000-0000-0000-0000000000f4")
+OUTROS = uuid.UUID("00000000-0000-0000-0000-0000000000f5")
+PIX_ENVIADO = uuid.UUID("00000000-0000-0000-0000-0000000000f6")
 
 
 @pytest.fixture
@@ -42,23 +40,25 @@ async def categories_a(admin_session, tenants):
     """Taxonomia do tenant A.
 
     A migration só semeia categorias para o tenant padrão, então um tenant de teste
-    nasce sem nenhuma — e sem taxonomia não há `enum`, que é o coração da Fase 3.
+    nasce sem nenhuma.
 
     "Pagamento de cartão" é TRANSFER de propósito: é o par que prova a herança do
     `kind`, que é o detalhe mais fácil de perder.
     """
     tenant_a, _ = tenants
     rows = [
-        (ALIMENTACAO, None, "Alimentação", "EXPENSE", "10"),
-        (DELIVERY, ALIMENTACAO, "Delivery", "EXPENSE", "11"),
-        (TRANSFERENCIAS, None, "Transferências", "TRANSFER", None),
-        (PAGAMENTO_CARTAO, TRANSFERENCIAS, "Pagamento de cartão", "TRANSFER", "20"),
+        (ALIMENTACAO, None, "Alimentação", "EXPENSE"),
+        (DELIVERY, ALIMENTACAO, "Delivery", "EXPENSE"),
+        (TRANSFERENCIAS, None, "Transferências", "TRANSFER"),
+        (PAGAMENTO_CARTAO, TRANSFERENCIAS, "Pagamento de cartão", "TRANSFER"),
+        (OUTROS, None, "Outros", "EXPENSE"),
+        (PIX_ENVIADO, OUTROS, "Pix enviado", "EXPENSE"),
     ]
-    for category_id, parent_id, name, kind, pluggy_id in rows:
+    for category_id, parent_id, name, kind in rows:
         await admin_session.execute(
             text(
-                "INSERT INTO categories (id, tenant_id, parent_id, name, kind, "
-                "pluggy_category_id) VALUES (:id, :t, :p, :n, :k, :pg)"
+                "INSERT INTO categories (id, tenant_id, parent_id, name, kind) "
+                "VALUES (:id, :t, :p, :n, :k)"
             ),
             {
                 "id": str(category_id),
@@ -66,33 +66,10 @@ async def categories_a(admin_session, tenants):
                 "p": str(parent_id) if parent_id else None,
                 "n": name,
                 "k": kind,
-                "pg": pluggy_id,
             },
         )
     await admin_session.commit()
     return rows
-
-
-class FakeOllama:
-    """Dublê do cliente. `answers` é consultado por trecho da descrição."""
-
-    model = "fake-model"
-
-    def __init__(self, answers: dict[str, tuple[str, float]], fail_from: int | None = None):
-        self._answers = answers
-        self._fail_from = fail_from
-        self.calls = 0
-
-    async def chat(self, *, messages, format_schema):
-        self.calls += 1
-        if self._fail_from is not None and self.calls >= self._fail_from:
-            raise OllamaUnavailableError("ollama fora do ar")
-
-        prompt = messages[1]["content"]
-        for needle, (category, confidence) in self._answers.items():
-            if needle in prompt:
-                return json.dumps({"category": category, "confidence": confidence})
-        raise AssertionError(f"prompt inesperado: {prompt}")
 
 
 async def seed_transactions(app_tenant_session, tenant_a, account_a, specs) -> None:
@@ -110,11 +87,11 @@ async def seed_transactions(app_tenant_session, tenant_a, account_a, specs) -> N
                     "currency_code": "BRL",
                     "date": date(2026, 8, 1),
                     "description_raw": description,
-                    "pluggy_category_id": pluggy_category_id,
-                    "pluggy_category_name": None,
+                    "pluggy_category_id": None,
+                    "pluggy_category_name": pluggy_category,
                     "categorization_status": "PENDING",
                 }
-                for external_id, description, amount, pluggy_category_id in specs
+                for external_id, description, amount, pluggy_category in specs
             ],
         )
 
@@ -133,33 +110,39 @@ async def fetch(app_tenant_session, tenant_a, external_id: str):
         ).one()
 
 
+async def run(app_tenant_session, tenant_a, **kwargs):
+    return await categorize_pending(
+        tenant_id=tenant_a, session_scope=app_tenant_session, **kwargs
+    )
+
+
 # ---------------------------------------------------------------------------
 # Caminho feliz
 # ---------------------------------------------------------------------------
 
 
-async def test_writes_all_six_columns_at_once(
+async def test_adopts_the_pluggy_category_writing_every_column(
     tenants, account_a, categories_a, app_tenant_session
 ) -> None:
-    """As seis colunas andam juntas — é a razão de `store.py` existir."""
+    """As colunas andam juntas — é a razão de `store.py` existir."""
     tenant_a, _ = tenants
     await seed_transactions(
-        app_tenant_session, tenant_a, account_a, [("t1", "IFD*IFOOD", Decimal("-53.20"), "11")]
+        app_tenant_session,
+        tenant_a,
+        account_a,
+        [("t1", "IFD*IFOOD", Decimal("-53.20"), "Food delivery")],
     )
 
-    client = FakeOllama({"IFD*IFOOD": ("Alimentação > Delivery", 0.94)})
-    outcome = await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session
-    )
+    outcome = await run(app_tenant_session, tenant_a)
 
     assert outcome.status == "SUCCESS"
     assert (outcome.processed, outcome.categorized) == (1, 1)
 
     row = await fetch(app_tenant_session, tenant_a, "t1")
     assert row.category_id == DELIVERY
-    assert row.category_source == CategorySource.LLM
+    assert row.category_source == CategorySource.PLUGGY
     assert row.categorization_status == "CATEGORIZED"
-    assert row.category_confidence == Decimal("0.940")
+    assert row.category_confidence is None
     assert row.categorized_at is not None
     assert row.kind == "EXPENSE"
 
@@ -167,7 +150,7 @@ async def test_writes_all_six_columns_at_once(
 async def test_kind_is_inherited_and_flips_expense_to_transfer(
     tenants, account_a, categories_a, app_tenant_session
 ) -> None:
-    """O teste que protege o dashboard da Fase 4.
+    """O teste que protege o painel.
 
     A ingestão derivou EXPENSE do sinal negativo, porque nenhuma origem de dado diz
     sozinha que um lançamento é transferência. Categorizar é o momento em que isso
@@ -179,41 +162,85 @@ async def test_kind_is_inherited_and_flips_expense_to_transfer(
         app_tenant_session,
         tenant_a,
         account_a,
-        [("t2", "PAGAMENTO FATURA CARTAO", Decimal("-1200.00"), "20")],
+        [("t2", "PAGAMENTO FATURA CARTAO", Decimal("-1200.00"), "Credit card payment")],
     )
 
     assert (await fetch(app_tenant_session, tenant_a, "t2")).kind == "EXPENSE"
 
-    client = FakeOllama({"PAGAMENTO FATURA": ("Transferências > Pagamento de cartão", 0.97)})
-    await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session
-    )
+    await run(app_tenant_session, tenant_a)
 
     row = await fetch(app_tenant_session, tenant_a, "t2")
     assert row.category_id == PAGAMENTO_CARTAO
     assert row.kind == "TRANSFER"
 
 
-async def test_disagreement_with_the_aggregator_lands_in_needs_review(
+async def test_without_translation_lands_in_review_without_category(
     tenants, account_a, categories_a, app_tenant_session
 ) -> None:
     tenant_a, _ = tenants
     await seed_transactions(
-        app_tenant_session, tenant_a, account_a, [("t3", "PIX ENVIADO", Decimal("-90.00"), "11")]
+        app_tenant_session,
+        tenant_a,
+        account_a,
+        [("t3", "LOTERICA", Decimal("-90.00"), "Lottery")],
     )
 
-    # A Pluggy diz Delivery (id 11); o LLM diz Transferências. Raízes diferentes.
-    client = FakeOllama({"PIX ENVIADO": ("Transferências", 0.99)})
-    outcome = await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session
-    )
+    outcome = await run(app_tenant_session, tenant_a)
 
     assert outcome.needs_review == 1
     row = await fetch(app_tenant_session, tenant_a, "t3")
     assert row.categorization_status == "NEEDS_REVIEW"
-    # Continua sendo decisão do LLM: é preservada no próximo re-sync.
-    assert row.category_source == CategorySource.LLM
-    assert row.category_id == TRANSFERENCIAS
+    assert row.category_id is None
+    assert row.kind == "EXPENSE"
+    # É decisão — "não sei" — e é preservada no próximo re-sync.
+    assert row.category_source == CategorySource.PLUGGY
+
+
+async def test_pix_sent_is_asked_with_its_category(
+    tenants, account_a, categories_a, app_tenant_session
+) -> None:
+    tenant_a, _ = tenants
+    await seed_transactions(
+        app_tenant_session,
+        tenant_a,
+        account_a,
+        [("t4", "PIX ENVIADO FULANO", Decimal("-40.00"), PIX_TRANSFER)],
+    )
+
+    await run(app_tenant_session, tenant_a)
+
+    row = await fetch(app_tenant_session, tenant_a, "t4")
+    assert row.categorization_status == "NEEDS_REVIEW"
+    assert row.category_id == PIX_ENVIADO
+    assert row.kind == "EXPENSE"
+
+
+async def test_titular_rule_wins_over_the_pluggy_guess(
+    tenants, account_a, categories_a, app_tenant_session, admin_session
+) -> None:
+    """Precedência: regra do titular > Pluggy."""
+    tenant_a, _ = tenants
+    await admin_session.execute(
+        text(
+            "INSERT INTO category_rules (tenant_id, match_type, pattern, category_id) "
+            "VALUES (:t, 'CONTAINS', 'IFOOD', :c)"
+        ),
+        {"t": str(tenant_a), "c": str(ALIMENTACAO)},
+    )
+    await admin_session.commit()
+    await seed_transactions(
+        app_tenant_session,
+        tenant_a,
+        account_a,
+        [("t5", "IFD*IFOOD", Decimal("-30.00"), "Food delivery")],
+    )
+
+    outcome = await run(app_tenant_session, tenant_a)
+
+    assert (outcome.by_rule, outcome.processed) == (1, 0)
+    row = await fetch(app_tenant_session, tenant_a, "t5")
+    assert row.category_id == ALIMENTACAO
+    assert row.category_source == CategorySource.RULE
 
 
 # ---------------------------------------------------------------------------
@@ -231,212 +258,67 @@ async def test_queue_skips_what_is_not_pending(
         tenant_a,
         account_a,
         [
-            ("t4", "IFD*IFOOD", Decimal("-30.00"), "11"),
-            ("t5", "JA CATEGORIZADA", Decimal("-10.00"), None),
-            ("t6", "EXCLUIDA NA ORIGEM", Decimal("-20.00"), None),
+            ("q1", "IFD*IFOOD", Decimal("-30.00"), "Food delivery"),
+            ("q2", "JA CATEGORIZADA", Decimal("-10.00"), "Food delivery"),
+            ("q3", "EXCLUIDA NA ORIGEM", Decimal("-20.00"), "Food delivery"),
         ],
     )
     async with app_tenant_session(tenant_a) as session:
         await session.execute(
             text(
                 "UPDATE transactions SET categorization_status = 'CATEGORIZED', "
-                "category_source = 'MANUAL' WHERE external_id = 't5'"
-            )
+                "category_source = 'MANUAL', category_id = :c WHERE external_id = 'q2'"
+            ),
+            {"c": str(ALIMENTACAO)},
         )
         await session.execute(
-            text("UPDATE transactions SET deleted_at = now() WHERE external_id = 't6'")
+            text("UPDATE transactions SET deleted_at = now() WHERE external_id = 'q3'")
         )
 
-    client = FakeOllama({"IFD*IFOOD": ("Alimentação > Delivery", 0.9)})
-    outcome = await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session
-    )
+    outcome = await run(app_tenant_session, tenant_a)
 
     assert outcome.processed == 1
-    assert client.calls == 1
+    kept = await fetch(app_tenant_session, tenant_a, "q2")
+    assert (kept.category_source, kept.category_id) == ("MANUAL", ALIMENTACAO)
 
 
 async def test_limit_stops_the_run(
     tenants, account_a, categories_a, app_tenant_session
 ) -> None:
-    """`limit` existe para conferir o prompt em dez linhas antes do backlog inteiro."""
     tenant_a, _ = tenants
     await seed_transactions(
         app_tenant_session,
         tenant_a,
         account_a,
-        [(f"L{i}", "IFD*IFOOD", Decimal("-10.00"), None) for i in range(5)],
+        [(f"L{i}", "IFD*IFOOD", Decimal("-10.00"), "Food delivery") for i in range(5)],
     )
 
-    client = FakeOllama({"IFD*IFOOD": ("Alimentação > Delivery", 0.9)})
-    outcome = await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session, limit=2
-    )
+    outcome = await run(app_tenant_session, tenant_a, limit=2)
 
     assert outcome.processed == 2
-    assert client.calls == 2
+    async with app_tenant_session(tenant_a) as session:
+        pending = await session.scalar(
+            text("SELECT count(*) FROM transactions WHERE categorization_status = 'PENDING'")
+        )
+    assert pending == 3
 
 
 async def test_tenant_without_categories_does_nothing(
     tenants, account_a, app_tenant_session
 ) -> None:
-    """Sem taxonomia não há `enum`, e um `enum` vazio não restringe nada."""
-    tenant_a, _ = tenants
-    await seed_transactions(
-        app_tenant_session, tenant_a, account_a, [("t7", "QUALQUER", Decimal("-1.00"), None)]
-    )
-
-    client = FakeOllama({})
-    outcome = await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session
-    )
-
-    assert outcome.status == "PARTIAL"
-    assert client.calls == 0
-    assert (await fetch(app_tenant_session, tenant_a, "t7")).categorization_status == "PENDING"
-
-
-# ---------------------------------------------------------------------------
-# Falha
-# ---------------------------------------------------------------------------
-
-
-async def test_run_is_resumable_after_the_ollama_goes_down(
-    tenants, account_a, categories_a, app_tenant_session
-) -> None:
-    """Uma queda no meio do backlog não pode perder o que já foi feito.
-
-    Sai de graça porque cada transação é gravada na própria unidade de trabalho e a
-    fila é definida por `categorization_status`. Um lote único numa transação de
-    banco só desfaria horas de GPU no primeiro erro.
-    """
     tenant_a, _ = tenants
     await seed_transactions(
         app_tenant_session,
         tenant_a,
         account_a,
-        [(f"R{i}", "IFD*IFOOD", Decimal("-10.00"), None) for i in range(6)],
+        [("n1", "IFD*IFOOD", Decimal("-10.00"), "Food delivery")],
     )
 
-    client = FakeOllama({"IFD*IFOOD": ("Alimentação > Delivery", 0.9)}, fail_from=3)
-    outcome = await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session
-    )
-
-    assert outcome.status == "FAILED"
-    assert outcome.categorized == 2
-
-    async with app_tenant_session(tenant_a) as session:
-        counts = dict(
-            (
-                await session.execute(
-                    text(
-                        "SELECT categorization_status, count(*) FROM transactions "
-                        "GROUP BY 1"
-                    )
-                )
-            ).all()
-        )
-
-    assert counts["CATEGORIZED"] == 2
-    # As demais continuam na fila — nenhuma foi marcada como falha.
-    assert counts["PENDING"] == 4
-    assert "FAILED" not in counts
-
-    # E o backlog é retomado sem reprocessar o que já foi feito.
-    resumed = FakeOllama({"IFD*IFOOD": ("Alimentação > Delivery", 0.9)})
-    again = await categorize_pending(
-        tenant_id=tenant_a, client=resumed, session_scope=app_tenant_session
-    )
-    assert again.processed == 4
-
-
-async def test_ollama_down_from_the_start_marks_nothing_as_failed(
-    tenants, account_a, categories_a, app_tenant_session
-) -> None:
-    """Marcar centenas de linhas como FAILED exigiria um reset manual para recuperar.
-
-    Falhar seguro aqui é deixá-las PENDING: a próxima execução tenta de novo sozinha.
-    """
-    tenant_a, _ = tenants
-    await seed_transactions(
-        app_tenant_session,
-        tenant_a,
-        account_a,
-        [(f"D{i}", "IFD*IFOOD", Decimal("-10.00"), None) for i in range(4)],
-    )
-
-    client = FakeOllama({}, fail_from=1)
-    outcome = await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session
-    )
-
-    assert outcome.status == "FAILED"
-    assert outcome.processed == 0
-    assert outcome.error is not None
-    # Três tentativas consecutivas e desiste — não varre o backlog inteiro.
-    assert client.calls == 3
-
-    async with app_tenant_session(tenant_a) as session:
-        pending = await session.scalar(
-            text(
-                "SELECT count(*) FROM transactions WHERE categorization_status = 'PENDING'"
-            )
-        )
-    assert pending == 4
-
-
-async def test_a_short_backlog_with_the_ollama_down_is_not_success(
-    tenants, account_a, categories_a, app_tenant_session
-) -> None:
-    """Uma linha só, Ollama fora do ar: não chega às três falhas seguidas que abortam
-    a execução — e mesmo assim não pode terminar SUCCESS com a linha parada."""
-    tenant_a, _ = tenants
-    await seed_transactions(
-        app_tenant_session, tenant_a, account_a, [("S1", "IFD*IFOOD", Decimal("-10.00"), None)]
-    )
-
-    outcome = await categorize_pending(
-        tenant_id=tenant_a, client=FakeOllama({}, fail_from=1), session_scope=app_tenant_session
-    )
+    outcome = await run(app_tenant_session, tenant_a)
 
     assert outcome.status == "PARTIAL"
     assert outcome.processed == 0
-    assert any("Ollama indisponível" in warning for warning in outcome.warnings)
-
-
-async def test_unusable_answer_goes_to_review_and_the_run_continues(
-    tenants, account_a, categories_a, app_tenant_session, monkeypatch
-) -> None:
-    """Houve resposta, ela é que não serve: problema de uma linha, não da execução."""
-    tenant_a, _ = tenants
-    await seed_transactions(
-        app_tenant_session,
-        tenant_a,
-        account_a,
-        [
-            ("U1", "DESCRICAO RUIM", Decimal("-10.00"), None),
-            ("U2", "IFD*IFOOD", Decimal("-20.00"), None),
-        ],
-    )
-
-    class Flaky(FakeOllama):
-        async def chat(self, *, messages, format_schema):
-            if "DESCRICAO RUIM" in messages[1]["content"]:
-                raise OllamaResponseError("modelo devolveu prosa")
-            return await super().chat(messages=messages, format_schema=format_schema)
-
-    client = Flaky({"IFD*IFOOD": ("Alimentação > Delivery", 0.9)})
-    outcome = await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session
-    )
-
-    assert outcome.status == "SUCCESS"
-    assert (outcome.categorized, outcome.needs_review) == (1, 1)
-
-    row = await fetch(app_tenant_session, tenant_a, "U1")
-    assert row.categorization_status == "NEEDS_REVIEW"
-    assert row.category_id is None
+    assert (await fetch(app_tenant_session, tenant_a, "n1")).categorization_status == "PENDING"
 
 
 # ---------------------------------------------------------------------------
@@ -444,30 +326,21 @@ async def test_unusable_answer_goes_to_review_and_the_run_continues(
 # ---------------------------------------------------------------------------
 
 
-async def test_reset_requeues_llm_rows_and_never_touches_manual(
+async def test_reset_requeues_automatic_rows_and_never_touches_manual(
     tenants, account_a, categories_a, app_tenant_session
 ) -> None:
-    """O que torna a iteração de prompt barata — sem custar a correção do usuário."""
+    """O que torna barato mudar o de/para — sem custar a correção do usuário."""
     tenant_a, _ = tenants
     await seed_transactions(
         app_tenant_session,
         tenant_a,
         account_a,
         [
-            ("X1", "IFD*IFOOD", Decimal("-10.00"), None),
-            ("X2", "CORRIGIDA A MAO", Decimal("-20.00"), None),
+            ("X1", "IFD*IFOOD", Decimal("-10.00"), "Food delivery"),
+            ("X2", "CORRIGIDA A MAO", Decimal("-20.00"), "Food delivery"),
         ],
     )
-
-    client = FakeOllama(
-        {
-            "IFD*IFOOD": ("Alimentação > Delivery", 0.9),
-            "CORRIGIDA A MAO": ("Alimentação", 0.9),
-        }
-    )
-    await categorize_pending(
-        tenant_id=tenant_a, client=client, session_scope=app_tenant_session
-    )
+    await run(app_tenant_session, tenant_a)
 
     async with app_tenant_session(tenant_a) as session:
         await session.execute(
@@ -478,7 +351,7 @@ async def test_reset_requeues_llm_rows_and_never_touches_manual(
         )
 
     async with app_tenant_session(tenant_a) as session:
-        affected = await reset_categorization(session, source=CategorySource.LLM)
+        affected = await reset_categorization(session, source=CategorySource.PLUGGY)
 
     assert affected == 1
 
@@ -495,8 +368,42 @@ async def test_reset_requeues_llm_rows_and_never_touches_manual(
     assert kept.kind == "TRANSFER"
 
 
+async def test_old_llm_decisions_can_be_redone_by_the_pluggy(
+    tenants, account_a, categories_a, app_tenant_session
+) -> None:
+    """O histórico do LLM fica no banco; `reset(source=LLM)` o reprocessa pela Pluggy."""
+    tenant_a, _ = tenants
+    await seed_transactions(
+        app_tenant_session,
+        tenant_a,
+        account_a,
+        [("H1", "PAGAMENTO FATURA", Decimal("-500.00"), "Credit card payment")],
+    )
+    async with app_tenant_session(tenant_a) as session:
+        await session.execute(
+            text(
+                "UPDATE transactions SET category_source = 'LLM', category_id = :c, "
+                "categorization_status = 'CATEGORIZED', category_confidence = 0.950 "
+                "WHERE external_id = 'H1'"
+            ),
+            {"c": str(ALIMENTACAO)},
+        )
+
+    async with app_tenant_session(tenant_a) as session:
+        assert await reset_categorization(session, source=CategorySource.LLM) == 1
+    await run(app_tenant_session, tenant_a)
+
+    row = await fetch(app_tenant_session, tenant_a, "H1")
+    assert (row.category_id, row.category_source, row.kind) == (
+        PAGAMENTO_CARTAO,
+        CategorySource.PLUGGY,
+        "TRANSFER",
+    )
+    assert row.category_confidence is None
+
+
 async def test_reset_of_manual_is_refused(tenants, app_tenant_session) -> None:
-    """A correção do usuário é a régua para medir o LLM. Nada no sistema a apaga."""
+    """A correção do usuário é a medida do acerto da Pluggy. Nada no sistema a apaga."""
     tenant_a, _ = tenants
     async with app_tenant_session(tenant_a) as session:
         with pytest.raises(ValueError):

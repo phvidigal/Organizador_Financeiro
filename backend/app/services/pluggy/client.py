@@ -57,8 +57,8 @@ _BACKOFF_SECONDS = (0.5, 1.5)
 # giraria para sempre consumindo cota da Pluggy.
 _MAX_PAGES = 200
 
-# Leitura em 30 s e não nos 5 s de `/health/ollama`: `GET /items` de um item em
-# UPDATING e a primeira página de 500 transações são visivelmente lentos.
+# Leitura em 30 s: `GET /items` de um item em UPDATING e a primeira página de 500
+# transações são visivelmente lentos.
 _TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=10.0, pool=5.0)
 
 

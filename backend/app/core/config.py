@@ -32,15 +32,11 @@ class Settings(BaseSettings):
     test_database_url: PostgresDsn | None = None
     test_app_database_url: PostgresDsn | None = None
 
-    # --- Pluggy (Fase 2, ainda sem uso em código) ----------------------------
+    # --- Pluggy ---------------------------------------------------------------
     pluggy_client_id: str | None = None
     pluggy_client_secret: str | None = None
     pluggy_base_url: str = "https://api.pluggy.ai"
     pluggy_item_id: str | None = None
-
-    # --- Ollama (Fase 3) -----------------------------------------------------
-    ollama_base_url: str = "http://host.docker.internal:11434"
-    ollama_model: str = "qwen3.5:9b"
 
     # --- Segurança / LGPD ----------------------------------------------------
     app_encryption_key: str | None = None
@@ -116,7 +112,7 @@ class Settings(BaseSettings):
             return v.strip() or None
         return v
 
-    @field_validator("pluggy_base_url", "ollama_base_url", "ollama_model", mode="before")
+    @field_validator("pluggy_base_url", mode="before")
     @classmethod
     def _strip_url(cls, v: object) -> object:
         """Mesma limpeza, sem converter vazio em `None`: estes campos são `str`."""

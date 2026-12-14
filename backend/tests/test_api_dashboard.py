@@ -124,7 +124,6 @@ async def decide(session_scope, transaction_id, category_id, kind, status="CATEG
                 status=CategorizationStatus(status),
                 category_id=category_id,
                 kind=kind,
-                confidence=Decimal("0.950"),
             ),
         )
 

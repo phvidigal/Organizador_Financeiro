@@ -11,12 +11,22 @@ ficou de pé, e não mais plano. A Fase 5 continua sem implementação nenhuma.
 
 ---
 
-## Fase 3 — Categorização via LLM · 🛠️ implementada
+## Fase 3 — Categorização · 🛠️ implementada com LLM, trocada pela Pluggy em dez/2026
 
-Código em `app/services/categorization/`. O resumo operacional está no
-[README](../README.md) e as armadilhas no
-[`CLAUDE.md`](../CLAUDE.md); o que segue é o histórico das decisões, com o que o
-plano acertou e o que precisou mudar.
+🛠️ **Dez/2026: o LLM saiu.** O titular decidiu não usar mais IA na categorização:
+a categoria passou a ser a da Pluggy (o machine learning deles), traduzida por um
+de/para N:1 no código (`app/services/pluggy/category_map.py`), com as regras do
+titular e a correção manual por cima. O que a Pluggy não sabe responder — categoria
+sem tradução, Pix (sem direção nem motivo), conta própria sem evidência — vira
+pergunta na revisão. Saíram o cliente do Ollama, o prompt, a calibração e o
+`LOW_CONFIDENCE`; as decisões antigas do LLM ficam no banco
+(`category_source = 'LLM'`). O funcionamento atual está no [README](../README.md) e
+as armadilhas no [`CLAUDE.md`](../CLAUDE.md).
+
+**O resto desta seção é o registro da fase com LLM** — o que o plano acertou, o que
+precisou mudar e o que foi medido. Vale como histórico das decisões que
+sobreviveram (o `kind` herdado da categoria, as perguntas, a precedência das
+regras), não como descrição do código de hoje.
 
 ### A fila já existe no schema
 
@@ -400,8 +410,8 @@ não plano:
   limpou o histórico. Sobra o **tipo** de documento (CPF ou CNPJ), que é sinal de
   categorização e não identifica ninguém.
 - **Limite que fica:** `description_raw` costuma trazer o nome do remetente
-  ("PIX RECEBIDO FULANO"). É o insumo do LLM e não tem como sair sem perder a
-  categorização. Se a Fase 5 criptografar algo, é por aqui que começa.
+  ("PIX RECEBIDO FULANO"). É o insumo das regras do titular e não tem como sair
+  sem perder a categorização. Se a Fase 5 criptografar algo, é por aqui que começa.
 - **Acesso só local, por construção.** Portas em `127.0.0.1` (o banco, sem porta
   no host), `Host` validado no backend e no Next, escrita de outra origem
   recusada, e o backend se recusa a subir com host de rede configurado. Autenticação continua ⚠️ — e passa a ser
@@ -478,8 +488,9 @@ autenticação real.
 | ~~`Pix recebido` é `TRANSFER` e engole receita~~ | ✅ migration `0004`: movido para `Receitas` (`INCOME`); a receita reconhecida foi de <1% para ~100% do que entrou |
 | ~~`Pix enviado` continua `TRANSFER`~~ | ✅ migration `0008`: `Outros > Pix enviado`, `EXPENSE`. Escolhê-la é pergunta ("com o que foi gasto?"), `NEEDS_REVIEW` com qualquer confiança. A conta própria passou a ter caminho próprio, por evidência |
 | ~~Transferência entre contas próprias depende do palpite do LLM~~ | ✅ `counterparty_is_holder` (CPF/nome da contraparte comparado em memória no sync, só o booleano gravado) e o passo de regras do job. 🔬 Falta confirmar no host que o MeuPluggy manda `taxNumber` e `paymentData.documentNumber` — `docs/pendencias-no-host.md`, item 5 |
-| **O laço de aprendizado existe pela metade** | ✅ regras do titular: "sempre assim com [trecho]" na revisão vira `category_rules` CONTAINS, aplicada antes do LLM. ⚠️ O LLM continua sem ver as correções `MANUAL` que não viraram regra; embeddings seguem fora |
-| **Limiar `LOW_CONFIDENCE = 0.70` continua sem calibração** | ele *dispara* (70 dos 137 `NEEDS_REVIEW`), e agora **é medido**: `GET /categorization/calibration` e o quadro "Quanto o LLM acerta" em `/revisao` mostram o acerto por faixa de confiança. Falta volume de respostas (≥ 20 por faixa) para decidir |
+| **O laço de aprendizado é a regra do titular** | ✅ "sempre assim com [trecho]" na revisão vira `category_rules` CONTAINS, aplicada antes do palpite da Pluggy. Embeddings seguem fora |
+| ~~Limiar `LOW_CONFIDENCE = 0.70` sem calibração~~ | encerrado em dez/2026: o LLM foi removido antes de haver respostas suficientes. A medida que ficou é o acerto da Pluggy, por `categorization_reviews` com `previous_source = 'PLUGGY'` |
+| **De/para incompleto** | categoria da Pluggy sem tradução vai para a revisão. O relatório `POST /categories/pluggy-map` (`unmatched_pluggy`) lista o que falta traduzir — `docs/pendencias-no-host.md` |
 | ~~O dashboard não existe~~ | ✅ `/painel` e `GET /dashboard/summary`; índice com `kind` medido e descartado (0,7 ms com 50 mil linhas sintéticas). Falta conferir contra o extrato real |
 | Descrição corrigida na origem não invalida a categoria já gravada | escape é `POST /categorization/reset`, não invalidação automática |
 | O lock de categorização é por processo, como o do sync | ambos deixam de valer com `uvicorn --workers > 1` |

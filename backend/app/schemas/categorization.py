@@ -1,11 +1,10 @@
-"""Schemas da categorização por LLM."""
+"""Schemas da categorização (palpite da Pluggy + regras do titular)."""
 
 import uuid
 from datetime import datetime
-from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 
 class CategorizationOutcomeRead(BaseModel):
@@ -14,12 +13,12 @@ class CategorizationOutcomeRead(BaseModel):
     status: str
     started_at: datetime
     finished_at: datetime | None
-    model: str | None
+    # Decididas pelo palpite da Pluggy nesta execução.
     processed: int
     categorized: int
     needs_review: int
     failed: int
-    # Decididas sem o LLM — evidência de conta própria ou regra do titular.
+    # Decididas antes da Pluggy — evidência de conta própria ou regra do titular.
     by_rule: int = 0
     returned_to_queue: int = 0
     error: dict[str, Any] | None = None
@@ -50,26 +49,3 @@ class CategorizationResetRead(BaseModel):
     source: str
     transactions_reset: int
 
-
-class CalibrationBucketRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    # `[lower, upper)`; a última faixa inclui o 1.
-    lower: Decimal
-    upper: Decimal
-    reviews: int
-    # Respostas que mantiveram a categoria do LLM.
-    confirmed: int
-
-
-class CalibrationRead(BaseModel):
-    """O acerto do LLM por faixa de confiança, medido pelas respostas do titular."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    # O `LOW_CONFIDENCE` em vigor: abaixo dele, a linha vai para a revisão.
-    threshold: Decimal
-    reviews: int
-    confirmed: int
-    buckets: list[CalibrationBucketRead]
-    without_confidence: CalibrationBucketRead
