@@ -266,6 +266,11 @@ carrega TypeScript nem código-fonte).
 - **Hospedado é uma terceira sobreposição**, `docker-compose.hosting.yml` (Caddy
   com HTTPS, backend sem `--reload`, `restart: unless-stopped`), ligada por
   `COMPOSE_FILE` no `.env` do servidor. Ver `docs/deploy.md`.
+- **`oracle-a1.yml` tenta criar a VM Arm grátis da Oracle** em agendamento
+  (`infra/oracle/launch_a1.py`, lock próprio com hash). Só roda com a variável
+  `OCI_LAUNCH_ENABLED=true` e se desliga ao conseguir. O log é público: o script
+  não imprime nada que venha da Oracle — não acrescente debug. Ver
+  `docs/oracle-a1.md`.
 - **Server Component roda em UTC.** Data e hora formatadas no servidor passam por
   `formatDate` (`lib/api.ts`), que fixa `FUSO = "America/Sao_Paulo"`; o "mês
   corrente" sai de `lib/periodo.ts`. `toLocaleString` sem `timeZone` mostra três

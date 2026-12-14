@@ -1,0 +1,2 @@
+# Entrada da resolução de requirements.lock (ver o cabeçalho de lá).
+oci==2.193.0

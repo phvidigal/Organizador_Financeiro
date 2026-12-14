@@ -54,6 +54,14 @@ sudo ufw enable
 > `127.0.0.1`, e o banco em lugar nenhum: o firewall não é o que os protege.
 > Não remova esses prefixos.
 
+**Servidor Arm** (a VM grátis da Oracle, ver [`oracle-a1.md`](oracle-a1.md)): nada
+muda. As imagens de base (`python:3.12-slim`, `node:22-alpine`,
+`postgres:16-alpine`, `caddy`) são publicadas também para arm64, o lock do Python
+tem as rodas `aarch64` de tudo o que roda no Linux e o `package-lock.json` traz o
+compilador do Next para arm64. O `docker compose up --build` no próprio servidor
+gera as imagens para a arquitetura dele. Na Oracle, o firewall da imagem substitui
+o `ufw` acima: siga o passo 5.4 de lá.
+
 SSH só com chave, sem senha (`PasswordAuthentication no` em
 `/etc/ssh/sshd_config`), e atualizações automáticas de segurança
 (`unattended-upgrades`) ligadas.
